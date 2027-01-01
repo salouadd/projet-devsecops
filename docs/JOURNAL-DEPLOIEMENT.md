@@ -908,3 +908,39 @@ Ces corrections font partie de l'APK **1.0.105**, pas encore publié.
 - le KYC ;
 - la mise à jour de l'application ;
 - le verrouillage après 2 minutes en arrière-plan.
+
+---
+
+## 31. Intégration de projet-devsecops et déploiement de `2c3e580`
+
+**Source** : dépôt `salouadd/projet-devsecops` (commit `e51c3d9`), parti de `a651db8`. Intégré tel quel sur la branche `integration/projet-devsecops` (180 fichiers : 63 ajoutés, 117 modifiés, aucun supprimé).
+
+**Nouveautés qui touchent le déploiement** :
+- coffres adossés à Core Banking : compte technique `NEOBANK-VAULTS` et compte de service `coach-service` ; nouveau secret `COACH_SERVICE_PASSWORD`, ajouté automatiquement par `create-secrets.sh` ;
+- migration Coach **V9** : le solde des anciens coffres, qui ne correspondait à aucun argent débité, est mis de côté dans `legacy_balance` et repart de 0 ;
+- migration Payments **V7** : signatures des virements par le téléphone.
+
+**Étapes** :
+1. Sauvegarde avant déploiement : job `backup-avant-2c3e580` → `neobank-20270101-132847.sql.gz`, gardée sur le serveur et copiée dans `~/neobank-backups/`.
+2. Gitleaks : 7 alertes, toutes des données de test déjà présentes avant.
+3. Tests : identity 82, core-banking 72, payment 59, coach 99 (PostgreSQL jetable, comme Jenkins), api-gateway et frontend : tous OK.
+4. Build et envoi des 8 images `2c3e580` dans ECR, puis `k8s/deploy.sh 2c3e580`.
+
+**Vérification** :
+- les 8 services sont Running ;
+- site 200, API sans jeton 401 ;
+- V9 et V7 appliquées ;
+- `NEOBANK-VAULTS` créé et secret présent.
+
+**Incident** : disque du poste plein (100 %) pendant le build. Les anciennes images `neobank` étiquetées ECR (encore disponibles dans ECR) et le cache de build inutilisé ont été supprimés.
+
+**Correctif des CVE** (commit `6a0391d`, déployé) :
+- Spring Boot 4.1.2 → **4.1.3** dans les 7 services (CVE-2026-59414) ;
+- `tomcat.version` forcé à **11.0.29**, parce que Boot 4.1.3 embarque encore 11.0.27 (CVE-2026-118028) ;
+- payment, notification et coach passent de `eclipse-temurin:21-jre` (Ubuntu 26.04, avec `pebble` vulnérable) à `21-jre-noble` ;
+- images reconstruites avec `--no-cache`, pour que `apt-get upgrade` et `apk upgrade` s'appliquent vraiment.
+
+**Résultat** :
+- tests : 510 passent sur les 7 services ;
+- Trivy : **0 HIGH/CRITICAL** sur les 8 images ;
+- version `6a0391d` en ligne, site 200, API sans jeton 401.
