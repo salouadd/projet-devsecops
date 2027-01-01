@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seul le dossier interne des mises à jour (UpdateRepository) est partageable avec l'installateur Android. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="apk_updates" path="updates/" />
+</paths>
