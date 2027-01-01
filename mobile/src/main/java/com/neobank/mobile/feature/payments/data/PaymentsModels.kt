@@ -76,3 +76,9 @@ data class TransferDto(
     val failureReason: String? = null,
     val createdAt: String
 )
+
+@Serializable
+data class EnrollDeviceRequest(val publicKey: String, val name: String)
+
+@Serializable
+data class DeviceDto(val id: String, val name: String, val createdAt: String)

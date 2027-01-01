@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -17,11 +18,18 @@ import java.util.UUID;
 public interface VaultLockIntentRepository extends JpaRepository<VaultLockIntent, UUID> {
     Optional<VaultLockIntent> findByIdAndUserId(UUID id, UUID userId);
     List<VaultLockIntent> findAllByUserIdOrderByCreatedAtAsc(UUID userId);
+    boolean existsByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey);
+    boolean existsByUserIdAndStatus(UUID userId, VaultLockIntent.IntentStatus status);
+    boolean existsByVaultIdAndStatus(UUID vaultId, VaultLockIntent.IntentStatus status);
+
+    /** Opérations au résultat inconnu dont le dernier appel à Core Banking est terminé depuis assez longtemps. */
+    List<VaultLockIntent> findTop50ByStatusAndClaimedUntilBeforeOrderByClaimedUntilAsc(
+            VaultLockIntent.IntentStatus status, Instant claimedBefore);
 
     @Modifying
     @Query(value = """
             UPDATE vault_lock_intents intent
-            SET user_id = :anonymousUserId, sca_challenge = 'ERASED'
+            SET user_id = :anonymousUserId, sca_challenge = 'ERASED', account_number = NULL, idempotency_key = NULL
             WHERE intent.user_id = :userId
               AND EXISTS (
                   SELECT 1 FROM vault_ledger_entries entry

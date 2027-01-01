@@ -5,6 +5,7 @@ import com.neobank.coachservice.dto.SmartVaultDTOs.RenameVaultRequest;
 import com.neobank.coachservice.dto.SmartVaultDTOs.VaultResponse;
 import com.neobank.coachservice.model.AuditLog;
 import com.neobank.coachservice.model.SmartVault;
+import com.neobank.coachservice.model.VaultLockIntent;
 import com.neobank.coachservice.repository.AuditLogRepository;
 import com.neobank.coachservice.repository.SmartVaultRepository;
 import com.neobank.coachservice.repository.VaultLedgerEntryRepository;
@@ -97,6 +98,10 @@ public class SmartVaultService {
         // Règle bancaire stricte : refus de suppression si solde non vide
         if (vault.getCurrentBalance().compareTo(BigDecimal.ZERO) > 0) {
             throw new IllegalStateException("Impossible de supprimer un coffre ayant un solde résiduel.");
+        }
+        // Un ajout envoyé à Core Banking dont le résultat n'est pas encore connu : l'argent va peut-être arriver
+        if (intentRepository.existsByVaultIdAndStatus(vaultId, VaultLockIntent.IntentStatus.PROCESSING)) {
+            throw new IllegalStateException("Une opération est en cours sur ce coffre.");
         }
         // Le grand livre est immuable : un coffre qui a connu des mouvements garde son historique
         if (ledgerRepository.existsByUserIdAndVaultId(userId, vaultId)) {

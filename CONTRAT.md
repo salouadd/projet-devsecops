@@ -76,6 +76,7 @@ Rôles → droits :
 | `ROLE_ADMIN` | tout, plus les routes d'administration (statut de compte, dépôt/retrait, KYC) |
 | `ROLE_OPERATOR` | **Core Banking uniquement, en HTTP Basic** (compte interne de back-office, jamais via le gateway) : comme ADMIN sur Core Banking, sauf le changement de statut |
 | `ROLE_PAYMENT_SERVICE` | **Core Banking uniquement, en HTTP Basic** (compte `payment-service`) : seulement `POST /api/v2/transfers/by-account-number` depuis le compte SEPA sortant (remboursements) |
+| `ROLE_COACH_SERVICE` | **Core Banking uniquement, en HTTP Basic** (compte `coach-service`) : `POST /api/v2/transfers/by-account-number` depuis le compte des coffres (retraits), et `GET /api/v2/transfers/by-idempotency-key/{key}` pour les virements qui touchent ce compte |
 | aucun / inconnu | authentifié mais **403** partout |
 
 ---
@@ -89,6 +90,7 @@ Rôles → droits :
 | `X-User-Role` | **gateway uniquement** | `ROLE_USER` / `ROLE_ADMIN` | idem |
 | `X-Trace-Id` | gateway (créé s'il manque) | identifiant de requête | format `^[A-Za-z0-9-]{8,64}$` (sinon remplacé par un UUID) ; renvoyé dans la réponse, retransmis par les appels HTTP entre services, écrit dans chaque ligne de log ✅ (9). Pas encore dans les messages Kafka. |
 | `Idempotency-Key` | client | 1 à 64 caractères, un UUID recommandé | **obligatoire** sur toute création de mouvement d'argent ; même clé + même corps = même réponse, même clé + corps différent = 409 |
+| `X-Device-Id`, `X-Device-Signature` | app mobile | téléphone enrôlé et signature du virement (§4.3) | facultatifs, mais toujours ensemble ; signature fausse = 403 `DEVICE_SIGNATURE_INVALID` |
 
 Un service qui reçoit à la fois le JWT et `X-User-Id` **prend l'identité dans le JWT**.
 
@@ -105,6 +107,7 @@ Le client n'appelle **que** le gateway. Colonne « Reçu par le service » = che
 | `POST /api/users/register` | `/users/register` | public | ✅ |
 | `POST /api/users/login` → `{accessToken, tokenType, expiresIn}` | `/users/login` | public | ✅ (4) |
 | `GET /api/users/me` → `{id, email, role, status, firstName, lastName, createdAt}` | `/users/me` | USER, ADMIN | ✅ |
+| `POST /api/users/logout` → 204 | **traité par le gateway**, jamais transmis | USER, ADMIN | ✅ révoque le jeton présenté (voir ci-dessous) |
 | `POST /api/kyc/upload` (multipart, 10 Mo max) | `/kyc/upload` | USER | ✅ |
 | `GET /api/kyc/documents` | `/kyc/documents` | USER | ✅ |
 | `GET /api/users/admin` → liste de `{id, email, role, status, firstName, lastName, createdAt}`, plus récents d'abord | `/users/admin` | **ADMIN** (gateway et service) | ✅ |
@@ -120,6 +123,9 @@ Supprimés du gateway : `/api/auth/**`, `/users/**` et `/kyc/**` (routes directe
 - Core Banking `POST /api/v1/accounts` : demande le statut à Identity (`GET /users/admin/{id}`, avec le JWT de l'admin) ; `409 KYC_REQUIRED` si le statut n'est pas `ACTIVE`, `503` si Identity ne répond pas.
 - Payments (virements internes, SEPA, instantanés, ajout de bénéficiaire) : `403 KYC_REQUIRED` si le claim `status` du JWT n'est pas `ACTIVE`. Après validation du KYC, le nouveau statut est pris en compte à la connexion suivante (JWT de 15 min).
 - Front : un client non `ACTIVE` est redirigé vers `/kyc` ; le bouton « Ouvrir un compte » de l'admin est désactivé.
+- Identity refait le contrôle « pièce déjà validée pour un autre client » **au moment de valider** (409), sous un verrou PostgreSQL propre à la pièce : deux dossiers en attente avec la même pièce ne peuvent plus être validés tous les deux.
+
+**Déconnexion** : le JWT porte un identifiant `jti`. `POST /api/users/logout` l'enregistre dans Redis jusqu'à l'expiration du jeton ; le gateway répond ensuite 401 à ce jeton. Les autres sessions du client restent ouvertes. Redis en panne : la déconnexion répond 503, et les jetons sont acceptés (*fail-open*, comme la limite de débit). Limites : la liste est perdue si Redis redémarre, et un service appelé directement sur le réseau interne ne la consulte pas ; le risque reste borné à 15 min.
 
 ### 4.2 Core Banking — `/api/accounts/**` → `/api/v1/accounts/**` ; `/api/v2/...` → identique
 
@@ -151,8 +157,16 @@ L'historique V1 `GET /api/accounts/{id}/transactions` (→ `/api/v1/accounts/{id
 | `POST /api/payments/transfers/instant` (mêmes champs), ≤ 5 000 € | `/payments/transfers/instant` | USER | ✅ (6) |
 | `GET /api/payments/transfers/{id}` | `/payments/transfers/{id}` | propriétaire | ✅ (6) |
 | `GET /api/payments/transfers` | `/payments/transfers` | USER (les siens) | ✅ |
+| `POST /api/payments/devices` `{publicKey, name}` → 201 `{id, name, createdAt}` ; `publicKey` = clé EC P-256, X.509 en Base64 | `/payments/devices` | USER, connexion de moins de 5 min (sinon 403 `RECENT_LOGIN_REQUIRED`) | ✅ |
+| `GET /api/payments/devices` ; `DELETE /api/payments/devices/{id}` (connexion de moins de 5 min) | `/payments/devices` | USER (les siens) | ✅ |
 
 Réponses des créations de virement : `201` avec l'ordre ; `404` compte source (ou bénéficiaire) inexistant ou pas à l'appelant ; `409` fonds insuffisants ou compte inactif ; `422` plafond SEPA / instantané dépassé ; `503` Core Banking indisponible : **renvoyer la même requête avec la même `Idempotency-Key`**, l'ordre est repris sans double débit.
+
+**Signature des virements par le téléphone.** La clé privée est créée dans l'Android Keystore et ne sert qu'après l'empreinte, le visage ou le code du téléphone. Signature = ECDSA P-256 / SHA-256 en Base64, sur ce texte UTF-8 (une valeur par ligne, séparées par `\n`) :
+`v1`, type (`INTERNAL`, `SEPA`, `INSTANT`), `Idempotency-Key`, IBAN source (majuscules, sans espaces), IBAN destinataire (interne) ou `beneficiaryId`, montant avec 2 décimales, motif (vide s'il n'y en a pas).
+- Un client qui a **déjà enrôlé un téléphone**, même révoqué, ne peut virer sans signature (site web) que `UNSIGNED_TRANSFER_DAILY_LIMIT` par 24 h glissantes (1000 par défaut, tous virements additionnés, sans conversion de devise). Au-delà : 403 `DEVICE_SIGNATURE_REQUIRED`.
+- Un client sans téléphone enrôlé n'est pas concerné. 5 téléphones actifs au plus : le plus ancien est remplacé.
+- Limite : quelqu'un qui connaît le mot de passe peut enrôler son propre téléphone. Une vraie banque exigerait un second facteur à l'enrôlement.
 
 ### 4.4 Notification — `/api/notifications/**` → retrait de `/api`
 
@@ -171,8 +185,13 @@ Réponses des créations de virement : `201` avec l'ordre ; `404` compte source 
 | `GET /api/v1/coach/recommendations` | USER | ✅ |
 | `POST`/`GET /api/v1/coach/vaults`, `PATCH`/`DELETE /api/v1/coach/vaults/{vaultId}` | USER | ✅ |
 | `POST /api/v1/coach/vaults/{vaultId}/lock-intent`, `/lock-confirm` | USER | ✅ |
+| `POST /api/v1/coach/vaults/{vaultId}/unlock-intent`, `/unlock-confirm` (retrait, mêmes étapes) | USER | ✅ |
 | `GET /api/v1/coach/sca/totp`, `POST …/enroll`, `…/confirm`, `…/disable` (double authentification TOTP) | USER | ✅ |
 | `GET`/`PUT /api/v1/coach/me/consent`, `GET /api/v1/coach/me/export`, `DELETE /api/v1/coach/me/data` | USER | ✅ |
+
+**Coffres** : `lock-intent` et `unlock-intent` reçoivent `{amount, accountNumber}` ; le compte doit être au client, actif et en MAD. Chaque opération est un **vrai virement Core Banking** entre ce compte et le compte technique `NEOBANK-VAULTS`. `…-confirm` reçoit `{intentId, scaCode}` + `Idempotency-Key`. `503` ou `409 OPERATION_IN_PROGRESS` = résultat pas encore connu : **renvoyer la même requête avec la même clé**. Sans nouvel essai, le Coach demande lui-même à Core Banking si le virement existe, puis termine ou annule.
+
+**Analyse IA** : `userFinancialGoal` est un code : `EPARGNE_PRECAUTION`, `ACHAT_LOGEMENT`, `REMBOURSEMENT_DETTE`, `VOYAGE`, `ETUDES`, `RETRAITE`. Toute autre valeur est ignorée et n'est jamais envoyée au modèle. L'objectif n'est transmis que si le client a accepté la politique `2027-01` ou plus récente. Chaque analyse qui donne au moins un conseil est gardée un an dans `/recommendations`.
 
 ### 4.6 Gateway lui-même
 
@@ -222,6 +241,8 @@ Règles :
 | payment | core-banking | `POST /api/v2/transfers/by-account-number` `{sourceAccountNumber, destinationAccountNumber, amount, description}` + `Idempotency-Key: payment-<id de l'ordre Payments>` | JWT de l'utilisateur (propriétaire du compte source) | ✅ (6) |
 | payment (job de règlement SEPA) | core-banking | même route, du compte SEPA sortant vers le compte du client, `Idempotency-Key: refund-<id de l'ordre>` | HTTP Basic `payment-service` (`PAYMENT_SERVICE_PASSWORD`) : **seule** source autorisée = compte SEPA sortant | ✅ (6) |
 | financial-coach | core-banking | `GET /api/v1/internal/users/{userId}/inflows?since=YYYY-MM-DD` (au plus 400 jours, 1000 lignes) → `[{transactionId, amount, counterpartyName, label, executionDate, type}]` : dépôts et virements reçus sur tous les comptes du client, `type` = `CREDIT`, `counterpartyName` = IBAN émetteur pour un virement (libellé pour un dépôt), `executionDate` = date UTC | JWT de l'utilisateur (`userId` du chemin = celui du JWT, sinon 404) | ✅ (8) |
+| financial-coach (ajout à un coffre) | core-banking | `GET /api/v1/accounts/by-number/{n}`, puis `POST /api/v2/transfers/by-account-number` du compte du client vers `NEOBANK-VAULTS`, `Idempotency-Key: vault-<id de l'intention>` | JWT de l'utilisateur | ✅ |
+| financial-coach (retrait, réconciliation) | core-banking | même route, de `NEOBANK-VAULTS` vers le compte du client ; `GET /api/v2/transfers/by-idempotency-key/{key}` | HTTP Basic `coach-service` (`COACH_SERVICE_PASSWORD`) : **seule** source autorisée = compte des coffres | ✅ |
 
 ---
 
@@ -276,8 +297,8 @@ Toutes les réponses d'erreur, **gateway et services**, ont la même forme ✅ (
 | HTTP | `code` | Cas |
 |---|---|---|
 | 400 | `BAD_REQUEST` / `VALIDATION_ERROR` | corps illisible, paramètre ou en-tête manquant (`Idempotency-Key`...), champs invalides (`fields`) |
-| 401 | `UNAUTHORIZED` | JWT absent, invalide ou expiré (en-tête `WWW-Authenticate: Bearer`), identifiants de connexion faux |
-| 403 | `FORBIDDEN` / `AI_CONSENT_REQUIRED` | rôle insuffisant ; consentement IA absent (Coach) |
+| 401 | `UNAUTHORIZED` | JWT absent, invalide, expiré ou révoqué par une déconnexion (en-tête `WWW-Authenticate: Bearer`), identifiants de connexion faux |
+| 403 | `FORBIDDEN` / `AI_CONSENT_REQUIRED` / `DEVICE_SIGNATURE_INVALID` / `DEVICE_SIGNATURE_REQUIRED` / `RECENT_LOGIN_REQUIRED` | rôle insuffisant ; consentement IA absent (Coach) ; signature du téléphone fausse ou nécessaire, connexion trop ancienne (Payments) |
 | 404 | `NOT_FOUND` | ressource inexistante **ou appartenant à un autre utilisateur** (ne jamais révéler qu'elle existe) |
 | 405 / 413 / 415 | `METHOD_NOT_ALLOWED` / `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | méthode, taille ou type de contenu refusés |
 | 409 | `CONFLICT` / `IDEMPOTENCY_CONFLICT` / `INSUFFICIENT_FUNDS` / `ACCOUNT_NOT_ACTIVE` / `CURRENCY_MISMATCH` / `EMAIL_ALREADY_EXISTS` | conflit d'état, clé réutilisée avec un autre corps, solde insuffisant, compte bloqué ou fermé, devises différentes, e-mail déjà inscrit |
@@ -288,7 +309,7 @@ Toutes les réponses d'erreur, **gateway et services**, ont la même forme ✅ (
 | 502 / 503 | `BAD_GATEWAY` / `SERVICE_UNAVAILABLE` | service aval en erreur ou indisponible (circuit ouvert, délai dépassé : **3 s** au gateway, sauf l'analyse IA `POST /api/v1/coach/analyze-budget` : **30 s**, `RESILIENCE_AI_TIMEOUT_MS`, et les APK `/api/releases/**` : **10 min**, `RESILIENCE_RELEASE_TIMEOUT_MS`) |
 
 Le **code HTTP** donne la famille, le **`code`** le cas précis : un client teste `code`, jamais `message`.
-Codes propres au Coach, en plus : `SCA_VERIFICATION_FAILED`, `SCA_ATTEMPTS_EXCEEDED`, `DATA_ERASURE_BLOCKED`, `SCA_ENROLLMENT_REQUIRED` (409, double authentification non activée), `SCA_LOCKED` (429, 10 codes TOTP faux : blocage 15 min).
+Codes propres au Coach, en plus : `SCA_VERIFICATION_FAILED`, `SCA_ATTEMPTS_EXCEEDED`, `DATA_ERASURE_BLOCKED`, `OPERATION_IN_PROGRESS` (409, même opération déjà en cours : réessayer), `SCA_ENROLLMENT_REQUIRED` (409, double authentification non activée), `SCA_LOCKED` (429, 10 codes TOTP faux : blocage 15 min).
 
 « Fonds insuffisants » = **409** partout ✅ (Payments renvoyait 422 avant l'étape 6). Payments reconnaît
 `INSUFFICIENT_FUNDS` au champ `code` de la réponse de Core Banking, plus au texte du message.
@@ -318,6 +339,7 @@ Codes propres au Coach, en plus : `SCA_VERIFICATION_FAILED`, `SCA_ATTEMPTS_EXCEE
 | 1 | **Premier ADMIN en conteneur.** | ✅ Réglé : au démarrage, `AdminBootstrapRunner` d'Identity crée le compte `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` en `ROLE_ADMIN` (`ACTIVE`, mot de passe ≥ 12 caractères), ou promeut le compte inscrit de même email, **seulement si la base ne contient aucun ADMIN** : changer ces variables plus tard ne donne aucun droit. Secrets : `.env` (Compose) ou Secret Kubernetes. Administrateurs suivants : `sh infra/make-admin.sh <email>`, puis reconnexion. | — |
 | 2 | **Compte bancaire d'un nouvel utilisateur** : créé à la main par un ADMIN (`POST /api/accounts`, `customerId` = `userId`), ou automatiquement par Core Banking à la réception de `user.registered` ? | ⏳ À trancher. En attendant : création manuelle par un ADMIN. | 7 (si automatique) |
 | 3 | **SEPA sortant** : quel compte Core Banking reçoit l'argent qui sort de la banque ? | ✅ Réglé (6) : compte technique `NEOBANK-SEPA-OUT` (`SEPA_OUTGOING_ACCOUNT_NUMBER`), créé par Core Banking au démarrage, propriétaire `00000000-0000-0000-0000-000000000000` (aucun client). Un virement SEPA/instantané = virement du client vers ce compte ; un rejet = remboursement depuis ce compte. L'argent reste visible dans le grand livre. | — |
+| 6 | **Coffres** : où est l'argent mis de côté ? | ✅ Réglé : compte technique `NEOBANK-VAULTS` (MAD, `VAULTS_ACCOUNT_NUMBER`), créé par Core Banking au démarrage, même propriétaire technique que le compte SEPA. Le Coach tient le détail par coffre. Les soldes d'avant cette version n'avaient débité aucun compte : la migration V9 les garde dans `legacy_balance` et remet `current_balance` à 0. Les virements venant d'un compte technique ne comptent pas comme des revenus. | — |
 | 4 | **Version cible de Spring Boot** commune : 3.5.x ou 4.x ? | ✅ Réglé (9, 2026-12-02) : **Spring Boot 4.1.2 et Java 21 pour les 6 services**, car la branche 3.5 ne reçoit plus de correctifs open source. Le Coach passe à Spring AI 2.1.0. Son `AI_BASE_URL` doit maintenant contenir `/v1` (`https://api.groq.com/openai/v1`). | — |
 | 5 | **Émetteur JWT en production pour le Coach** : son `ProductionConfigurationValidator` (profil `prod`) exige un `JWT_ISSUER` en `https://`, alors que le contrat fixe `iss = identity-service`. Choisir : un émetteur en URL HTTPS partout en production, ou retirer cette règle (la sécurité repose sur `JWKS_URI`, qui reste en HTTPS). | ⏳ À trancher. Sans effet en Compose (pas de profil `prod`). | mise en production |
 
@@ -327,10 +349,10 @@ Codes propres au Coach, en plus : `SCA_VERIFICATION_FAILED`, `SCA_ATTEMPTS_EXCEE
 |---|---|
 | api-gateway | `IDENTITY_SERVICE_URL`, `CORE_BANKING_SERVICE_URL`, `PAYMENT_SERVICE_URL`, `NOTIFICATION_SERVICE_URL`, `FINANCIAL_COACH_SERVICE_URL`, `RELEASE_SERVICE_URL`, `REDIS_HOST`, `ADMIN_PATHS`, `RELEASE_MAX_BODY_BYTES`, `RESILIENCE_RELEASE_TIMEOUT_MS`, + JWT |
 | identity-service | `SPRING_DATASOURCE_URL/USERNAME/PASSWORD`, `IDENTITY_JWT_ISSUER`, `IDENTITY_JWT_AUDIENCE`, `IDENTITY_JWT_ALLOW_EPHEMERAL_KEYS=false`, `IDENTITY_JWT_PRIVATE_KEY_LOCATION`, `IDENTITY_JWT_PUBLIC_KEY_LOCATION`, `IDENTITY_KYC_STORAGE_ROOT`, `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD` (facultatifs) |
-| core-banking-service | `PORT=8082`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `BANKING_ADMIN_PASSWORD`, `BANKING_OPERATOR_PASSWORD`, `PAYMENT_SERVICE_PASSWORD`, `SEPA_OUTGOING_ACCOUNT_NUMBER`, + JWT |
-| payment-service | `SERVER_PORT=8083`, `DB_URL`, `DB_USER`, `DB_PASSWORD`, `CORE_BANKING_URL`, `CORE_BANKING_SERVICE_PASSWORD` (= `PAYMENT_SERVICE_PASSWORD` du `.env`), `SEPA_OUTGOING_ACCOUNT_NUMBER`, `SPRING_KAFKA_BOOTSTRAP_SERVERS`, + JWT |
+| core-banking-service | `PORT=8082`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `BANKING_ADMIN_PASSWORD`, `BANKING_OPERATOR_PASSWORD`, `PAYMENT_SERVICE_PASSWORD`, `COACH_SERVICE_PASSWORD`, `SEPA_OUTGOING_ACCOUNT_NUMBER`, `VAULTS_ACCOUNT_NUMBER`, + JWT |
+| payment-service | `SERVER_PORT=8083`, `DB_URL`, `DB_USER`, `DB_PASSWORD`, `CORE_BANKING_URL`, `CORE_BANKING_SERVICE_PASSWORD` (= `PAYMENT_SERVICE_PASSWORD` du `.env`), `SEPA_OUTGOING_ACCOUNT_NUMBER`, `UNSIGNED_TRANSFER_DAILY_LIMIT` (1000), `SPRING_KAFKA_BOOTSTRAP_SERVERS`, + JWT |
 | notification-service | `DB_URL`, `DB_USER`, `DB_PASSWORD` (obligatoire, plus de valeur par défaut), `KAFKA_BOOTSTRAP`, + JWT |
-| financial-coach-service | `SERVER_PORT=8086`, `SPRING_DATASOURCE_URL/USERNAME/PASSWORD`, `SERVICES_TRANSACTION_SERVICE_BASE_URL`, `GROQ_API_KEY`, `SCA_TOTP_ENABLED` + `SCA_TOTP_ENCRYPTION_KEY` (ou `SCA_PROVIDER_ENABLED` + prestataire), + JWT |
+| financial-coach-service | `SERVER_PORT=8086`, `SPRING_DATASOURCE_URL/USERNAME/PASSWORD`, `SERVICES_TRANSACTION_SERVICE_BASE_URL`, `COACH_SERVICE_PASSWORD` (le même que Core Banking), `VAULTS_ACCOUNT_NUMBER`, `GROQ_API_KEY`, `SCA_TOTP_ENABLED` + `SCA_TOTP_ENCRYPTION_KEY` (ou `SCA_PROVIDER_ENABLED` + prestataire), + JWT |
 | release-service | `SERVER_PORT=8087`, `SPRING_DATASOURCE_URL/USERNAME/PASSWORD`, `RELEASE_STORAGE_ROOT`, `RELEASE_UPLOAD_TMP`, `RELEASE_PACKAGE_NAME`, `RELEASE_TRUSTED_SIGNER_SHA256`, `RELEASE_ALLOW_DEBUGGABLE` (`false`), `RELEASE_MIN_SIGNATURE_SCHEME` (`2`), `RELEASE_MAX_APK_SIZE` (`150MB`), + JWT |
 
 « + JWT » = `JWKS_URI`, `JWT_ISSUER`, `JWT_AUDIENCE` (section 2).

@@ -33,6 +33,7 @@ Toutes exigent `Authorization: Bearer <JWT>`. Les montants sont dans la devise d
 | PATCH / DELETE | `/api/v1/coach/vaults/{vaultId}` | Renommer / supprimer un coffre vide |
 | POST | `/api/v1/coach/vaults/{vaultId}/lock-intent` | Demander le verrouillage d'un montant (défi SCA de 5 minutes) |
 | POST | `/api/v1/coach/vaults/{vaultId}/lock-confirm` | Confirmer avec le code SCA ; en-tête `Idempotency-Key` obligatoire |
+| POST | `/api/v1/coach/vaults/{vaultId}/unlock-intent`, `/unlock-confirm` | Retirer de l'argent vers son compte, mêmes étapes |
 | GET / PUT | `/api/v1/coach/me/consent` | Lire / modifier le consentement au traitement IA |
 | GET | `/api/v1/coach/me/export` | Exporter toutes ses données |
 | DELETE | `/api/v1/coach/me/data` | Effacer ses données (refusé tant qu'un coffre contient un solde) |
@@ -66,6 +67,7 @@ d'argent des comptes de cet utilisateur (dépôts et virements reçus).
 | `SERVER_PORT` | Port HTTP | `8086` dans la plateforme |
 | `JWKS_URI`, `JWT_ISSUER`, `JWT_AUDIENCE` | Vérification du JWT | voir `CONTRAT.md` §2 |
 | `SERVICES_TRANSACTION_SERVICE_BASE_URL` | Core Banking | `http://localhost:8082` |
+| `COACH_SERVICE_PASSWORD` | Compte technique `coach-service` de Core Banking (le même mot de passe des deux côtés) | aucun : ajouts et retraits de coffre refusés (503) |
 | `GROQ_API_KEY` | Clé du fournisseur IA (jamais versionnée) | clé factice : l'analyse IA échoue, le reste marche |
 | `AI_BASE_URL`, `AI_MODEL` | Fournisseur et modèle IA. Spring AI 2 : l'URL contient `/v1` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` |
 | `SCA_PROVIDER_ENABLED` | Fournisseur SCA réel | `false` en local |
@@ -93,3 +95,5 @@ Plateforme complète, depuis la racine : `docker compose up -d --build` (voir le
 | `V5` | Durée des défis SCA et tentatives échouées |
 | `V6` | Contraintes transactionnelles du grand livre |
 | `V7` | Anonymisation compatible avec les clés étrangères différées |
+| `V8` | Secrets TOTP |
+| `V9` | Coffres reliés à Core Banking ; les anciens soldes, jamais débités d'un compte, sont gardés dans `legacy_balance` |

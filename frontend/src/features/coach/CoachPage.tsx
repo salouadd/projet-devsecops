@@ -7,9 +7,9 @@ import { formatDate, formatMoney } from '../../lib/format'
 import {
   analyzeBudget,
   calculateAllocation,
-  confirmVaultLock,
-  createLockIntent,
+  confirmVaultOperation,
   createVault,
+  createVaultIntent,
   deleteCoachData,
   deleteVault,
   detectSalary,
@@ -21,9 +21,11 @@ import {
   renameVault,
   saveBudgetProfile,
   updateConsent,
+  type VaultOperation,
 } from './api'
+import { getMyAccounts } from '../accounts/api'
 import type { AiBudgetPlan, Allocation, ConsentStatus, LockIntent, Vault } from './types'
-import { PRIVACY_POLICY_VERSION, aiDataNeverUsed, aiDataUsed } from './privacy'
+import { PRIVACY_POLICY_VERSION, aiDataNeverUsed, aiDataUsed, financialGoals } from './privacy'
 import { newUuid } from '../../lib/uuid'
 
 const fieldClass =
@@ -428,16 +430,43 @@ function VaultSection() {
   )
 }
 
-function VaultCard({ vault }: { vault: Vault }) {
+/** Codes après lesquels l'opération est terminée côté serveur : il faut repartir du montant. */
+const finalVaultErrors = new Set([
+  'SCA_CHALLENGE_EXPIRED',
+  'SCA_ATTEMPTS_EXCEEDED',
+  'INSUFFICIENT_FUNDS',
+  'ACCOUNT_NOT_ACTIVE',
+  'CURRENCY_MISMATCH',
+  'NOT_FOUND',
+])
+
+/** Résultat inconnu : réessayer avec le même code et la même clé ne déplace jamais l'argent deux fois. */
+const isRetryable = (error: unknown) =>
+  error instanceof ApiError &&
+  (error.status === 503 || error.status === 0 || error.code === 'OPERATION_IN_PROGRESS')
+
+export function VaultCard({ vault }: { vault: Vault }) {
   const queryClient = useQueryClient()
   const [intent, setIntent] = useState<LockIntent | null>(null)
+  const [operation, setOperation] = useState<VaultOperation>('lock')
+  const [chosenAccount, setChosenAccount] = useState('')
+  const accountsQuery = useQuery({ queryKey: ['accounts'], queryFn: getMyAccounts })
+  // Un coffre est en MAD : seuls ces comptes peuvent l'alimenter ou recevoir un retrait
+  const accounts = (accountsQuery.data ?? []).filter(
+    (account) => account.currency === 'MAD' && account.status === 'ACTIVE',
+  )
+  const accountNumber = chosenAccount || accounts[0]?.accountNumber || ''
   const [lockAmount, setLockAmount] = useState('')
   const [scaCode, setScaCode] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState<string>()
   const [formError, setFormError] = useState<string>()
   const [lockSuccess, setLockSuccess] = useState<string>()
   const lockIntentMutation = useMutation({
-    mutationFn: () => createLockIntent(vault.id, Number(lockAmount.replace(',', '.'))),
+    mutationFn: () =>
+      createVaultIntent(vault.id, operation, {
+        amount: Number(lockAmount.replace(',', '.')),
+        accountNumber,
+      }),
     onSuccess: (createdIntent) => {
       setIntent(createdIntent)
       setIdempotencyKey(newUuid())
@@ -449,23 +478,25 @@ function VaultCard({ vault }: { vault: Vault }) {
   const confirmMutation = useMutation({
     mutationFn: () => {
       if (!intent || !idempotencyKey) throw new Error('Défi de sécurité indisponible.')
-      return confirmVaultLock(vault.id, intent.intentId, scaCode, idempotencyKey)
+      return confirmVaultOperation(vault.id, operation, intent.intentId, scaCode, idempotencyKey)
     },
     onSuccess: async (result) => {
       setIntent(null)
       setIdempotencyKey(undefined)
       setScaCode('')
       setLockAmount('')
-      setLockSuccess(`${formatMoney(result.transferredAmount, 'MAD')} ajoutés au coffre.`)
-      await queryClient.invalidateQueries({ queryKey: ['coach-vaults'] })
+      setLockSuccess(
+        `${formatMoney(result.transferredAmount, 'MAD')} ${
+          operation === 'lock' ? 'ajoutés au coffre' : 'rendus à votre compte'
+        }.`,
+      )
+      // Le solde du compte a changé aussi, pas seulement celui du coffre
+      await queryClient.invalidateQueries()
     },
     onError: (error) => {
+      if (isRetryable(error)) return // « Réessayer » renvoie la même demande
       setScaCode('')
-      // Défi expiré ou trop d'essais : cette intention est morte côté serveur, on repart du montant
-      if (
-        error instanceof ApiError &&
-        (error.code === 'SCA_CHALLENGE_EXPIRED' || error.code === 'SCA_ATTEMPTS_EXCEEDED')
-      ) {
+      if (error instanceof ApiError && finalVaultErrors.has(error.code)) {
         setIntent(null)
         setIdempotencyKey(undefined)
       }
@@ -499,6 +530,14 @@ function VaultCard({ vault }: { vault: Vault }) {
       setFormError(
         'Le montant doit être compris entre 1 et 50 000 MAD, avec deux décimales maximum.',
       )
+      return
+    }
+    if (!accountNumber) {
+      setFormError('Il faut un compte en MAD actif pour utiliser un coffre.')
+      return
+    }
+    if (operation === 'unlock' && amount > vault.currentBalance) {
+      setFormError('Le coffre ne contient pas ce montant.')
       return
     }
     setFormError(undefined)
@@ -577,8 +616,42 @@ function VaultCard({ vault }: { vault: Vault }) {
       </div>
       {!intent ? (
         <form className="mt-5 flex flex-wrap gap-2" onSubmit={startLock}>
+          <label className="sr-only" htmlFor={`operation-${vault.id}`}>
+            Opération
+          </label>
+          <select
+            className={fieldClass}
+            id={`operation-${vault.id}`}
+            onChange={(event) => setOperation(event.target.value as VaultOperation)}
+            value={operation}
+          >
+            <option value="lock">Ajouter au coffre</option>
+            <option value="unlock">Retirer du coffre</option>
+          </select>
+          <label className="sr-only" htmlFor={`account-${vault.id}`}>
+            {operation === 'lock' ? 'Compte à débiter' : 'Compte à créditer'}
+          </label>
+          <select
+            className={fieldClass}
+            disabled={accounts.length === 0}
+            id={`account-${vault.id}`}
+            onChange={(event) => setChosenAccount(event.target.value)}
+            value={accountNumber}
+          >
+            {accounts.length === 0 && (
+              <option value="">
+                {accountsQuery.isPending ? 'Chargement des comptes…' : 'Aucun compte MAD actif'}
+              </option>
+            )}
+            {accounts.map((account) => (
+              <option key={account.id} value={account.accountNumber}>
+                {operation === 'lock' ? 'Depuis' : 'Vers'} …{account.accountNumber.slice(-4)} ·{' '}
+                {formatMoney(account.balance, account.currency)}
+              </option>
+            ))}
+          </select>
           <label className="sr-only" htmlFor={`lock-amount-${vault.id}`}>
-            Montant à ajouter au coffre
+            Montant
           </label>
           <input
             className="min-w-0 flex-1 rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white"
@@ -589,7 +662,11 @@ function VaultCard({ vault }: { vault: Vault }) {
             value={lockAmount}
           />
           <button className={buttonClass} disabled={lockIntentMutation.isPending} type="submit">
-            {lockIntentMutation.isPending ? 'Préparation…' : 'Ajouter'}
+            {lockIntentMutation.isPending
+              ? 'Préparation…'
+              : operation === 'lock'
+                ? 'Ajouter'
+                : 'Retirer'}
           </button>
         </form>
       ) : (
@@ -601,7 +678,8 @@ function VaultCard({ vault }: { vault: Vault }) {
           }}
         >
           <p className="text-sm text-cyan-100">
-            Ajout de {formatMoney(intent.amount, 'MAD')} au coffre · à confirmer avant le{' '}
+            {operation === 'lock' ? 'Ajout au coffre' : 'Retrait vers votre compte'} de{' '}
+            {formatMoney(intent.amount, 'MAD')} · à confirmer avant le{' '}
             {formatDate(intent.expiresAt)}
           </p>
           <label className="block text-xs text-slate-300" htmlFor={`sca-code-${vault.id}`}>
@@ -625,17 +703,16 @@ function VaultCard({ vault }: { vault: Vault }) {
             >
               {confirmMutation.isPending ? 'Vérification…' : 'Confirmer'}
             </button>
-            {confirmMutation.error instanceof ApiError &&
-              (confirmMutation.error.status === 503 || confirmMutation.error.status === 0) && (
-                <button
-                  className={secondaryButtonClass}
-                  disabled={confirmMutation.isPending}
-                  onClick={() => confirmMutation.mutate()}
-                  type="button"
-                >
-                  Réessayer
-                </button>
-              )}
+            {isRetryable(confirmMutation.error) && (
+              <button
+                className={secondaryButtonClass}
+                disabled={confirmMutation.isPending}
+                onClick={() => confirmMutation.mutate()}
+                type="button"
+              >
+                Réessayer
+              </button>
+            )}
             <button className={secondaryButtonClass} onClick={cancelLock} type="button">
               Annuler
             </button>
@@ -842,8 +919,8 @@ function PrivacySection() {
               </div>
               <p className="mt-4 text-xs leading-5 text-slate-500">
                 L’analyse est réalisée par un modèle d’IA externe (Groq). Le résultat est conservé
-                dans votre historique de recommandations. Vous pouvez retirer votre accord à tout
-                moment, sans conséquence sur vos comptes.
+                dans votre historique de recommandations pendant un an. Vous pouvez retirer votre
+                accord à tout moment, sans conséquence sur vos comptes.
               </p>
               <label className="mt-4 flex cursor-pointer items-start gap-3 text-sm text-slate-300">
                 <input
@@ -853,8 +930,9 @@ function PrivacySection() {
                   type="checkbox"
                 />
                 <span>
-                  J’accepte que mes dépenses par catégorie soient analysées par l’IA, selon la
-                  politique de confidentialité du Coach (version {PRIVACY_POLICY_VERSION}).
+                  J’accepte que mes dépenses par catégorie et l’objectif que je choisis soient
+                  analysées par l’IA, selon la politique de confidentialité du Coach (version{' '}
+                  {PRIVACY_POLICY_VERSION}).
                 </span>
               </label>
               <button
@@ -914,7 +992,8 @@ function PrivacySection() {
   )
 }
 
-function AiAnalysisSection() {
+export function AiAnalysisSection() {
+  const queryClient = useQueryClient()
   const consentQuery = useQuery({ queryKey: ['coach-consent'], queryFn: getConsent })
   const [goal, setGoal] = useState('')
   const [expenses, setExpenses] = useState([
@@ -925,6 +1004,7 @@ function AiAnalysisSection() {
   const [validationError, setValidationError] = useState<string>()
   const analysisMutation = useMutation({
     mutationFn: analyzeBudget,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['coach-recommendations'] }),
     onError: (error) => {
       if (error instanceof ApiError && error.code === 'AI_CONSENT_REQUIRED') {
         void consentQuery.refetch()
@@ -961,14 +1041,10 @@ function AiAnalysisSection() {
       setValidationError('Saisissez au moins une catégorie de dépense (9 maximum).')
       return
     }
-    if (goal.length > 160) {
-      setValidationError('L’objectif financier ne peut pas dépasser 160 caractères.')
-      return
-    }
     setValidationError(undefined)
     analysisMutation.mutate({
       categorizedExpenses,
-      userFinancialGoal: goal.trim() || undefined,
+      userFinancialGoal: goal || undefined,
     })
   }
 
@@ -1042,12 +1118,25 @@ function AiAnalysisSection() {
           </div>
           <label className="block text-sm text-slate-300">
             Objectif financier (facultatif)
-            <input
+            <select
               className={`${fieldClass} mt-2`}
-              maxLength={160}
+              disabled={consentQuery.data.policyVersion !== PRIVACY_POLICY_VERSION}
               onChange={(event) => setGoal(event.target.value)}
               value={goal}
-            />
+            >
+              <option value="">Aucun objectif</option>
+              {financialGoals.map(({ code, label }) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {consentQuery.data.policyVersion !== PRIVACY_POLICY_VERSION && (
+              <span className="mt-2 block text-xs text-amber-200">
+                Acceptez la nouvelle politique dans la section Confidentialité pour que l’IA tienne
+                compte de votre objectif.
+              </span>
+            )}
           </label>
           <button className={buttonClass} disabled={analysisMutation.isPending} type="submit">
             {analysisMutation.isPending ? 'Analyse en cours…' : 'Analyser mon budget'}

@@ -1,5 +1,6 @@
 package com.neobank.mobile.feature.accounts
 
+import com.neobank.mobile.core.security.SessionManager
 import androidx.lifecycle.SavedStateHandle
 import com.neobank.mobile.feature.accounts.data.*
 import com.neobank.mobile.feature.accounts.ui.AccountDetailUiState
@@ -40,7 +41,7 @@ class AccountDetailCurrencyTest {
                 id: String, page: Int, size: Int, type: String?, from: String?, to: String?
             ) = SpringPageDto(listOf(operation), 0, 10, 1, 1, first = true, last = true)
         }
-        val vm = AccountDetailViewModel(AccountsRepository(api), SavedStateHandle(mapOf("accountId" to "a-1")))
+        val vm = AccountDetailViewModel(AccountsRepository(api, SessionManager()), SavedStateHandle(mapOf("accountId" to "a-1")))
         return (vm.uiState.value as AccountDetailUiState.Success).currency
     }
 

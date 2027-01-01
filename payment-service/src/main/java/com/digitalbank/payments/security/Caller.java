@@ -9,7 +9,16 @@ import org.springframework.web.server.ResponseStatusException;
  * L'utilisateur qui appelle : son {@code userId} (claim du JWT, seul identifiant commun, CONTRAT.md §2) et
  * son JWT, retransmis tel quel à Core Banking pour que celui-ci vérifie lui aussi la propriété des comptes.
  */
-public record Caller(UUID userId, String token) {
+public record Caller(UUID userId, String token, UUID signedDeviceId) {
+
+    public Caller(UUID userId, String token) {
+        this(userId, token, null);
+    }
+
+    /** Le virement porte une signature valide de ce téléphone (null = non signé, ex. site web). */
+    public Caller signedBy(UUID deviceId) {
+        return new Caller(userId, token, deviceId);
+    }
 
     public static Caller from(Jwt jwt) {
         String userId = jwt.getClaimAsString("userId");

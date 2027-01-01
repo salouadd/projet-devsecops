@@ -257,6 +257,7 @@ Le gateway est **le seul composant de l'API joignable depuis l'extérieur**. Le 
 | Vérification du JWT et des rôles | `security/SecurityConfig.java` |
 | Transmission de l'identité aux services | `security/UserHeadersFilter.java` |
 | Limite de débit par IP et par utilisateur | `ratelimit/RateLimitFilter.java`, `UserRateLimitFilter.java`, `RedisRateLimitGate.java`, `ClientIpResolver.java` |
+| Déconnexion : révocation du jeton dans Redis | `session/LogoutController.java`, `RevokedTokenFilter.java` |
 | Validation des requêtes (taille, type, Idempotency-Key) | `web/RequestValidationFilter.java` |
 | Circuits de résilience et délais | `config/ResilienceConfig.java`, `web/FallbackController.java` |
 | CORS | `web/GatewayCorsFilter.java` |
@@ -427,6 +428,8 @@ Il renvoie `{accountId, balance, transactions, notifications, degraded[]}`. Si l
 2. En cas d'échec : `401 UNAUTHORIZED`, sans dire si c'est l'email ou le mot de passe qui est faux.
 3. En cas de succès : un JWT est signé avec la clé privée RSA et renvoyé sous la forme `{accessToken, tokenType: "Bearer", expiresIn: 900}`.
 
+**Déconnexion** (`POST /api/users/logout`) : traitée par le gateway. Le jeton porte un identifiant `jti`, gardé dans Redis jusqu'à l'expiration du jeton ; il est refusé (401) dès la requête suivante. Le site et l'application effacent leur session même si l'appel échoue.
+
 ### 4.4 Les clés JWT
 
 - Paire RSA **3072 bits** en production, montée en fichiers dans `/run/keys` : clé privée PKCS#8, clé publique X.509.
@@ -465,6 +468,7 @@ sequenceDiagram
 **Les contrôles à l'envoi** :
 
 - Le **vrai type du fichier** est reconnu à partir de ses premiers octets (PDF, JPEG, PNG). On ne se fie ni à son nom ni au `Content-Type` annoncé.
+- Le contrôle « pièce déjà validée pour un autre client » est refait **à la validation**, sous un verrou PostgreSQL propre à la pièce : deux dossiers en attente avec la même pièce ne peuvent pas être validés tous les deux (409).
 - Le fichier est enregistré sous un **nom aléatoire** (UUID). Le nom d'origine n'est jamais utilisé, ce qui empêche l'écriture hors du dossier (*path traversal*).
 - Si l'écriture en base échoue, le fichier déjà écrit est supprimé, pour ne pas laisser d'orphelin.
 
@@ -564,6 +568,7 @@ Core Banking accepte deux modes d'authentification :
 | | `ROLE_ADMIN` | tout : ouverture, statut, dépôt, retrait, liste |
 | **HTTP Basic** (réseau interne seulement) | `ROLE_OPERATOR` | back-office : comme ADMIN, sauf le changement de statut |
 | | `ROLE_PAYMENT_SERVICE` | **une seule opération** : un virement **depuis** le compte SEPA sortant (remboursements) |
+| | `ROLE_COACH_SERVICE` | un virement **depuis** le compte des coffres (retraits), et la recherche d'un virement de coffre par sa clé |
 
 `AccessGuard` vérifie à chaque lecture que le compte appartient à l'appelant, sauf pour un administrateur.
 
@@ -582,6 +587,10 @@ Core Banking accepte deux modes d'authentification :
 ### 5.7 Le compte technique SEPA sortant
 
 Au démarrage, Core Banking crée le compte `NEOBANK-SEPA-OUT`. Il appartient à l'identifiant nul `00000000-…`, qui ne correspond à aucun client. Un virement vers une autre banque est enregistré comme un virement **du client vers ce compte**. Un rejet donne un virement **de ce compte vers le client**. Ainsi, l'argent sorti reste visible dans le grand livre, au lieu de disparaître.
+
+### 5.8 Le compte technique des coffres
+
+`NEOBANK-VAULTS` (MAD) contient l'argent mis de côté dans les coffres du Coach. Ajouter à un coffre est un virement **du client vers ce compte** ; retirer est le virement inverse. Le détail par coffre est dans `coach_db`. Un virement venant d'un compte technique n'est jamais présenté au Coach comme un revenu : sinon, un retrait régulier ressemblerait à un salaire.
 
 ---
 
@@ -659,6 +668,14 @@ Points clés :
 
 `Caller.verified(jwt)` est appelé au début des virements (internes, SEPA, instantanés) et de l'ajout d'un bénéficiaire. Si le claim `status` n'est pas `ACTIVE`, ou s'il est absent : `403 KYC_REQUIRED`, avec le message « …Si elle vient d'être validée, reconnectez-vous. ». La consultation reste possible.
 
+### 6.7 La signature des virements par le téléphone
+
+La biométrie n'est plus seulement un contrôle local : c'est le serveur qui vérifie.
+
+1. **Enrôlement** : juste après la connexion, l'application crée une clé EC P-256 dans l'Android Keystore et envoie la clé **publique** (`POST /payments/devices`). La clé privée ne sort jamais du téléphone et ne sert qu'après l'empreinte, le visage ou le code. Un jeton de plus de 5 minutes ne peut pas enrôler de téléphone.
+2. **Signature** : chaque virement mobile est signé sur son contenu exact (type, clé d'idempotence, comptes, montant, motif). `DeviceService` refuse toute signature qui ne correspond pas (`403 DEVICE_SIGNATURE_INVALID`).
+3. **Plafond sans signature** : `UnsignedTransferPolicy` limite les virements faits sans le téléphone (site web) à 1000 par 24 h dès qu'un téléphone a été enrôlé. Le contrôle a lieu après l'enregistrement de l'ordre : deux virements simultanés se voient et ne peuvent pas dépasser le plafond ensemble.
+
 ---
 
 ## 7. Notification Service : notifications par Kafka
@@ -708,9 +725,10 @@ C'est le service « conseil » de la banque. Tout y est réservé au rôle USER 
 | **Répartition du budget** | `POST /api/v1/coach/allocate` | répartition besoins / envies / épargne : ratios personnalisés, ceux du profil, ou 50/30/20 par défaut (`BudgetAllocationService`) |
 | **Détection du salaire** | `GET /api/v1/coach/salary/detect` | lit les entrées d'argent dans Core Banking et repère les versements réguliers (`SalaryDetectionService`) |
 | **Analyse IA des dépenses** | `POST /api/v1/coach/analyze-budget` | envoie un résumé des dépenses au modèle de langage et renvoie des conseils (`AiExpenseAuditorService`) |
-| **Historique des recommandations** | `GET /api/v1/coach/recommendations` | conseils déjà donnés |
+| **Historique des recommandations** | `GET /api/v1/coach/recommendations` | conseils déjà donnés, gardés un an |
 | **Coffres d'épargne** (*smart vaults*) | `/api/v1/coach/vaults…` | création, modification, suppression de coffres avec objectif (`SmartVaultService`) |
-| **Verrouillage d'un coffre** | `…/lock-intent` puis `…/lock-confirm` | en deux étapes, avec double authentification (`VaultLockService`) |
+| **Verrouillage d'un coffre** | `…/lock-intent` puis `…/lock-confirm` | vrai virement du compte vers le coffre, en deux étapes, avec double authentification (`VaultLockService`) |
+| **Retrait d'un coffre** | `…/unlock-intent` puis `…/unlock-confirm` | mêmes étapes, l'argent revient sur le compte |
 | **Double authentification TOTP** | `/api/v1/coach/sca/totp…` | inscription, confirmation, désactivation (`TotpService`) |
 | **Vie privée (RGPD)** | `/api/v1/coach/me/consent`, `/me/export`, `/me/data` | consentement IA, export, effacement (`PrivacyManagementService`) |
 
@@ -719,6 +737,8 @@ C'est le service « conseil » de la banque. Tout y est réservé au rôle USER 
 - **Spring AI 2.1** avec un client compatible OpenAI, branché sur **Groq** (`https://api.groq.com/openai/v1`), modèle `openai/gpt-oss-120b`, **température 0,1** pour des réponses rigoureuses et sans invention.
 - **Consentement obligatoire** : sans consentement enregistré, `403 AI_CONSENT_REQUIRED`. Le consentement est versionné (`policyVersion`).
 - **Limite par utilisateur** (`UserRateLimiter`), pour maîtriser les coûts et les abus : `429` au-delà.
+- **Objectif financier** : choisi dans une liste (`FinancialGoal`). C'est le texte du serveur qui part au modèle, jamais celui du client, ce qui écarte l'injection de prompt. Il n'est envoyé qu'avec un consentement à la politique `2027-01` ou plus récente.
+- **Historique** : une analyse qui donne au moins un conseil est enregistrée pendant un an. Le consentement est relu juste avant : le client a pu le retirer pendant l'analyse.
 - **Délai de 30 s** au gateway (circuit « IA » séparé). Une lenteur de l'IA n'ouvre donc pas le circuit du reste du coach.
 - La clé Groq est un Secret Kubernetes. Elle se remplace sans être affichée, avec `k8s/set-groq-key.sh`.
 
@@ -730,6 +750,14 @@ Verrouiller de l'argent dans un coffre est une opération sensible. Elle est pro
 2. **`lock-intent`** : crée une intention de verrouillage avec un défi. Le plafond est de 50 000 MAD par opération.
 3. **`lock-confirm`** : exige un code TOTP valide. La protection contre le rejeu empêche d'utiliser deux fois le même code, et un défi expiré donne `410`.
 4. **10 codes faux** : blocage de 15 minutes (`429 SCA_LOCKED`).
+
+**L'argent est réel.** Après le code, `VaultLockService` travaille en trois temps, chacun enregistré avant le suivant :
+
+1. l'intention passe à `PROCESSING` (pour un retrait, le montant est déjà réservé dans le coffre) ;
+2. Core Banking fait le virement, avec la clé `vault-<id de l'intention>` : un nouvel essai ne déplace jamais l'argent deux fois ;
+3. le coffre et son grand livre sont mis à jour, l'intention devient `CONFIRMED`. Un refus certain (solde insuffisant, compte bloqué) donne `FAILED` et rend le montant réservé.
+
+Si la réponse de Core Banking est perdue, l'intention reste `PROCESSING`. `VaultReconciliationScheduler` demande chaque minute à Core Banking si le virement existe, puis termine ou annule l'opération. Pendant ce temps, le coffre ne peut pas être supprimé et les données ne peuvent pas être effacées.
 
 Un prestataire SCA externe (`HttpScaProvider`) peut remplacer le TOTP si on le configure.
 
@@ -836,12 +864,12 @@ Ce parcours est rejoué automatiquement sur le serveur après chaque déploiemen
 | Service en panne | Effet |
 |---|---|
 | Identity | Connexions et inscriptions impossibles (503). Les jetons déjà émis continuent de fonctionner partout : la clé publique est en cache. |
-| Core Banking | Soldes et virements indisponibles (503). Le reste fonctionne. Un virement interrompu se reprend avec la même `Idempotency-Key`. |
+| Core Banking | Soldes et virements indisponibles (503). Ajouts et retraits de coffre aussi (ils se terminent ensuite). Le reste fonctionne. Un virement interrompu se reprend avec la même `Idempotency-Key`. |
 | Payments | Virements indisponibles. Consultation des comptes OK. |
 | Notification | Les événements s'accumulent dans Kafka et sont traités au redémarrage. Le tableau de bord s'affiche avec `degraded: ["notifications"]`. |
 | Coach ou Groq | Fonctions du coach indisponibles. Les opérations bancaires ne sont pas touchées. |
 | Kafka | Inscriptions et virements fonctionnent, mais les notifications correspondantes sont perdues. |
-| Redis | La limite de débit est désactivée (*fail-open*). Tout le reste fonctionne. |
+| Redis | La limite de débit et la liste des jetons révoqués ne sont plus consultées (*fail-open*) ; la déconnexion répond 503. Tout le reste fonctionne. |
 
 ---
 
@@ -930,6 +958,7 @@ La CSP stricte a été vérifiée avec un navigateur automatisé (Playwright, Ch
 | **Hilt** (Dagger) | injection de dépendances |
 | **Retrofit** + **OkHttp** + **kotlinx.serialization** | appels à l'API |
 | **AndroidX Biometric** | confirmation des virements par empreinte ou visage |
+| **Android Keystore** | signature des virements, vérifiée par le serveur (section 6.7) |
 | **AndroidX Lifecycle / ViewModel** | architecture MVVM |
 | **MockWebServer**, JUnit | tests |
 
@@ -972,8 +1001,9 @@ mobile/src/main/java/com/neobank/mobile/
 | HTTPS obligatoire | `network_security_config.xml` : `cleartextTrafficPermitted="false"`, HTTP refusé |
 | Pas de sauvegarde | `allowBackup="false"` : les données de l'application ne partent pas dans les sauvegardes Google |
 | Jeton en mémoire seulement | `SessionManager` garde le JWT en mémoire avec son heure d'expiration ; il ne l'écrit jamais sur le stockage. Une expiration renvoie à l'écran de connexion. |
+| Données effacées avec la session | comptes, soldes, bénéficiaires et virements gardés en mémoire (`SessionCache`) sont effacés à la déconnexion, à l'expiration et au verrouillage : le client suivant sur le même téléphone ne les voit pas |
 | Écrans sensibles | `FLAG_SECURE` : pas de capture d'écran, contenu masqué dans les applications récentes |
-| Biométrie | un virement doit être confirmé par empreinte ou visage dans l'assistant de virement (`BiometricHelper`) |
+| Biométrie | un virement doit être confirmé par empreinte ou visage dans l'assistant de virement (`BiometricHelper`), qui débloque la clé de signature (`DeviceSigner`) |
 | Journal réseau | activé **en debug seulement**. En release, il écrirait mots de passe et réponses dans logcat. |
 | Mises à jour vérifiées | double contrôle SHA-256 avant installation (section 12.5) |
 
@@ -1237,7 +1267,7 @@ Utilisateur ──HTTPS:443──► Traefik (certificat Let's Encrypt, HSTS)
 
 ### 15.6 Les secrets
 
-`k8s/create-secrets.sh` s'exécute **sur le serveur** à chaque déploiement. Il **ne remplace jamais** un Secret existant, sinon les mots de passe ne correspondraient plus aux bases déjà créées.
+`k8s/create-secrets.sh` s'exécute **sur le serveur** à chaque déploiement. Il ajoute les clés qui manquent (`COACH_SERVICE_PASSWORD`), mais **ne remplace jamais** une valeur existante, sinon les mots de passe ne correspondraient plus aux bases déjà créées.
 
 | Secret | Contenu |
 |---|---|
@@ -1428,9 +1458,9 @@ Sans l'étape 3, les alertes restent visibles dans Grafana (source « alertmanag
 | **Transport** | HTTPS Let's Encrypt, TLS 1.2+, HSTS, redirection HTTP → HTTPS ; l'application mobile refuse le HTTP |
 | **Navigateur** | CSP stricte sans `unsafe-inline`, X-Frame-Options, COOP/COEP/CORP, jeton en `sessionStorage` |
 | **Entrée de l'API** | gateway unique, limite de débit par IP et par utilisateur, validation de taille et de type, chemins internes bloqués |
-| **Identité** | BCrypt, JWT RS256 de 15 min, clé de 3072 bits, algorithmes faibles refusés, rôles inconnus sans droits |
+| **Identité** | BCrypt, JWT RS256 de 15 min, révoqué à la déconnexion, clé de 3072 bits, algorithmes faibles refusés, rôles inconnus sans droits |
 | **Autorisation** | vérification du jeton **dans chaque service**, contrôles de propriété (404 plutôt que 403 pour ne rien révéler), en-têtes d'identité usurpés supprimés |
-| **Métier** | KYC obligatoire avant compte et virement ; argent déplacé uniquement par Payments ; idempotence ; grand livre équilibré ; plafonds ; double authentification pour les coffres |
+| **Métier** | KYC obligatoire avant compte et virement ; argent déplacé uniquement par Payments ; idempotence ; grand livre équilibré ; plafonds ; double authentification pour les coffres ; virements mobiles signés par le téléphone |
 | **Données** | une base par service ; pièces KYC et numéros chiffrés (AES-256-GCM) ; secrets TOTP chiffrés ; disques EBS chiffrés ; Secrets Kubernetes chiffrés au repos |
 | **Conteneurs** | non root, lecture seule, capacités retirées, seccomp, pas de jeton de compte de service, images à jour (0 HIGH/CRITICAL) |
 | **Réseau interne** | NetworkPolicies : tout refusé sauf les flux nécessaires |
@@ -1518,6 +1548,8 @@ Une alerte email part à 50 % et à 100 % du budget de 20 $.
 | Identifiants AWS | compte root utilisé | utilisateur IAM dédié avec droits minimaux |
 | Ouverture de compte | manuelle par l'administrateur | ouverture automatique après validation du KYC |
 | Jeton du site | `sessionStorage` (exposé en cas de XSS, atténué par la CSP stricte) | cookie `HttpOnly` + protection CSRF |
+| Enrôlement d'un téléphone | protégé par le mot de passe et une connexion récente seulement | second facteur à l'enrôlement ; écran de gestion des téléphones (l'API existe déjà) |
+| Jetons révoqués | liste dans Redis, perdue si Redis redémarre (15 min au plus) | Redis persistant |
 
 ---
 

@@ -2,8 +2,10 @@ package com.neobank.coachservice.service;
 
 import com.neobank.coachservice.dto.AiExpenseDTOs.*;
 import com.neobank.coachservice.model.AuditLog;
+import com.neobank.coachservice.model.BudgetRecommendation;
 import com.neobank.coachservice.model.UserConsent;
 import com.neobank.coachservice.repository.AuditLogRepository;
+import com.neobank.coachservice.repository.BudgetRecommendationRepository;
 import com.neobank.coachservice.repository.UserConsentRepository;
 import com.neobank.coachservice.exception.AiConsentRequiredException;
 import com.neobank.coachservice.monitoring.SecurityMonitoringMetrics;
@@ -11,9 +13,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 
 @Service
@@ -22,6 +27,8 @@ public class AiExpenseAuditorService {
     private static final Logger log = LoggerFactory.getLogger(AiExpenseAuditorService.class);
     private static final int MAX_RAW_ADVICE_ITEMS = 50;
     private static final int MAX_RETURNED_ADVICES = 3;
+    /** Durée de conservation de l'historique, purgé ensuite par DataRetentionScheduler. */
+    private static final Duration RECOMMENDATION_RETENTION = Duration.ofDays(365);
     private static final BigDecimal MAX_MODEL_AMOUNT = new BigDecimal("1000000.00");
 
     // Liste blanche stricte des catégories autorisées (F6)
@@ -38,21 +45,27 @@ public class AiExpenseAuditorService {
     private final ChatClient chatClient;
     private final UserConsentRepository consentRepository;
     private final AuditLogRepository auditLogRepository;
+    private final BudgetRecommendationRepository recommendationRepository;
+    private final ObjectMapper objectMapper;
     private final SecurityMonitoringMetrics metrics;
 
     public AiExpenseAuditorService(
             ChatClient.Builder chatClientBuilder,
             UserConsentRepository consentRepository,
             AuditLogRepository auditLogRepository,
+            BudgetRecommendationRepository recommendationRepository,
+            ObjectMapper objectMapper,
             SecurityMonitoringMetrics metrics) {
         this.chatClient = chatClientBuilder.build();
         this.consentRepository = consentRepository;
         this.auditLogRepository = auditLogRepository;
+        this.recommendationRepository = recommendationRepository;
+        this.objectMapper = objectMapper;
         this.metrics = metrics;
     }
 
     public BudgetPlanResponse analyzeExpenses(UUID userId, WasteAnalysisRequest request, String clientIp) {
-        requireActiveAiConsent(userId);
+        UserConsent consent = requireActiveAiConsent(userId);
 
         Map<String, BigDecimal> sanitizedExpenses = sanitizeAndMaskExpenses(request.categorizedExpenses());
 
@@ -68,7 +81,10 @@ public class AiExpenseAuditorService {
             5. Répondez exclusivement au format JSON structuré correspondant à l'entité demandée.
             """;
 
-        String userPrompt = buildUserPrompt(sanitizedExpenses);
+        String userPrompt = buildUserPrompt(sanitizedExpenses,
+                FinancialGoal.fromCode(request.userFinancialGoal())
+                        .filter(goal -> FinancialGoal.coveredBy(consent.getPolicyVersion()))
+                        .orElse(null));
 
         RawAiPlanResponse rawResponse;
         try {
@@ -104,19 +120,41 @@ public class AiExpenseAuditorService {
                 clientIp
         );
         auditLogRepository.save(audit);
+        saveRecommendation(userId, verifiedResponse);
 
         return verifiedResponse;
     }
 
-    private void requireActiveAiConsent(UUID userId) {
-        consentRepository.findByUserId(userId)
-                .filter(UserConsent::isAiProcessingConsented)
-                .filter(value -> value.getRevokedAt() == null)
-                .orElseThrow(AiConsentRequiredException::new);
+    /**
+     * Historique des conseils (GET /recommendations). Le consentement est relu : le modèle met plusieurs secondes à
+     * répondre, et le client a pu le retirer ou effacer ses données pendant ce temps.
+     */
+    private void saveRecommendation(UUID userId, BudgetPlanResponse plan) {
+        if (plan.verifiedAdvices().isEmpty() || activeAiConsent(userId).isEmpty()) {
+            return;
+        }
+        recommendationRepository.save(new BudgetRecommendation(
+                userId,
+                plan.coachSummary(),
+                objectMapper.writeValueAsString(plan.verifiedAdvices()),
+                plan.potentialMonthlySavings(),
+                Instant.now().plus(RECOMMENDATION_RETENTION)));
     }
 
-    String buildUserPrompt(Map<String, BigDecimal> sanitizedExpenses) {
-        return "Dépenses agrégées par catégorie (MAD) : " + sanitizedExpenses;
+    private UserConsent requireActiveAiConsent(UUID userId) {
+        return activeAiConsent(userId).orElseThrow(AiConsentRequiredException::new);
+    }
+
+    private Optional<UserConsent> activeAiConsent(UUID userId) {
+        return consentRepository.findByUserId(userId)
+                .filter(UserConsent::isAiProcessingConsented)
+                .filter(value -> value.getRevokedAt() == null);
+    }
+
+    String buildUserPrompt(Map<String, BigDecimal> sanitizedExpenses, FinancialGoal goal) {
+        String expenses = "Dépenses agrégées par catégorie (MAD) : " + sanitizedExpenses;
+        return goal == null ? expenses
+                : expenses + "\nObjectif du client, à privilégier dans le choix des conseils : " + goal.description() + ".";
     }
 
     /**

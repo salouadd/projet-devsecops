@@ -113,6 +113,23 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE", ex.getMessage());
     }
 
+    /** Refus de Core Banking sur un coffre : son code précis est gardé (CONTRAT.md §8). */
+    @ExceptionHandler(VaultTransferRefusedException.class)
+    public ResponseEntity<ApiError> handleVaultTransferRefused(VaultTransferRefusedException ex) {
+        return switch (ex.getCode()) {
+            case "INSUFFICIENT_FUNDS" -> error(HttpStatus.CONFLICT, ex.getCode(), "Solde insuffisant pour cette opération.");
+            case "ACCOUNT_NOT_ACTIVE" -> error(HttpStatus.CONFLICT, ex.getCode(), "Ce compte bancaire n’est pas actif.");
+            case "CURRENCY_MISMATCH" -> error(HttpStatus.CONFLICT, ex.getCode(), "Un coffre n’accepte qu’un compte en MAD.");
+            default -> error(HttpStatus.NOT_FOUND, "NOT_FOUND", "La ressource demandée est introuvable ou inaccessible.");
+        };
+    }
+
+    @ExceptionHandler(VaultOperationPendingException.class)
+    public ResponseEntity<ApiError> handleVaultOperationPending(VaultOperationPendingException ex) {
+        return error(HttpStatus.CONFLICT, "OPERATION_IN_PROGRESS",
+                "Cette opération est en cours. Réessayez dans quelques secondes.");
+    }
+
     /** Core Banking (ou un autre service appelé) injoignable ou en erreur. */
     @ExceptionHandler(RestClientException.class)
     public ResponseEntity<ApiError> handleExternalProviderUnavailable(RestClientException ex) {

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neobank.mobile.core.network.ApiException
 import com.neobank.mobile.core.network.UserMessages
+import com.neobank.mobile.core.security.TransferSigner
 import com.neobank.mobile.feature.accounts.data.AccountDto
 import com.neobank.mobile.feature.accounts.data.AccountsRepository
 import com.neobank.mobile.feature.payments.data.BeneficiaryDto
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
+import java.security.Signature
 import java.util.UUID
 import javax.inject.Inject
 
@@ -49,7 +51,8 @@ sealed interface TransferUiState {
 @HiltViewModel
 class TransferAssistantViewModel @Inject constructor(
     private val accountsRepository: AccountsRepository,
-    private val paymentsRepository: PaymentsRepository
+    private val paymentsRepository: PaymentsRepository,
+    private val transferSigner: TransferSigner
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<TransferUiState>(TransferUiState.Loading)
@@ -113,6 +116,11 @@ class TransferAssistantViewModel @Inject constructor(
             return
         }
 
+        if (amount.scale() > 2) {
+            _uiState.value = current.copy(error = "Deux décimales au plus pour le montant.")
+            return
+        }
+
         if (current.transferType == "SEPA" && amount > BigDecimal(10000)) {
             _uiState.value = current.copy(error = "Le montant pour un virement SEPA ne peut pas dépasser 10 000 €.")
             return
@@ -165,7 +173,12 @@ class TransferAssistantViewModel @Inject constructor(
         loadData()
     }
 
-    fun executeTransfer(summary: TransferUiState.Summary) {
+    /** À passer à la fenêtre d'empreinte, qui la débloque. */
+    fun beginSignature(): Signature? = transferSigner.begin()
+
+    /** @param authorized la signature débloquée par l'empreinte, si [beginSignature] en a donné une */
+    fun executeTransfer(summary: TransferUiState.Summary, authorized: Signature? = null) {
+        val sign = { payload: String -> transferSigner.sign(authorized, payload) }
         viewModelScope.launch {
             _uiState.value = TransferUiState.Executing(summary.idempotencyKey)
             try {
@@ -175,26 +188,30 @@ class TransferAssistantViewModel @Inject constructor(
                         sourceIban = summary.sourceAccount.accountNumber,
                         destinationIban = summary.destinationIban!!,
                         amount = summary.amount,
-                        reference = summary.reference
+                        reference = summary.reference,
+                        sign = sign
                     )
                     "SEPA" -> paymentsRepository.createSepaTransfer(
                         idempotencyKey = summary.idempotencyKey,
                         sourceIban = summary.sourceAccount.accountNumber,
                         beneficiaryId = summary.beneficiaryId!!,
                         amount = summary.amount,
-                        reference = summary.reference
+                        reference = summary.reference,
+                        sign = sign
                     )
                     "INSTANT" -> paymentsRepository.createInstantTransfer(
                         idempotencyKey = summary.idempotencyKey,
                         sourceIban = summary.sourceAccount.accountNumber,
                         beneficiaryId = summary.beneficiaryId!!,
                         amount = summary.amount,
-                        reference = summary.reference
+                        reference = summary.reference,
+                        sign = sign
                     )
                     else -> throw IllegalArgumentException("Type de virement inconnu")
                 }
                 _uiState.value = TransferUiState.Result(transfer = transfer)
             } catch (e: Exception) {
+                if ((e as? ApiException)?.code == "DEVICE_SIGNATURE_INVALID") transferSigner.forget()
                 val errMsg = if (summary.transferType != "INTERNAL" && (e as? ApiException)?.code == "BAD_REQUEST") {
                     "Virement refusé. Vérifiez le bénéficiaire et utilisez un compte source en euros."
                 } else {

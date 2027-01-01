@@ -3,6 +3,8 @@ package com.digitalbank.payments.transfer;
 import com.digitalbank.payments.transfer.TransferDtos.*;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import com.digitalbank.payments.device.DeviceService;
+import com.digitalbank.payments.device.TransferSignature;
 import com.digitalbank.payments.security.Caller;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -15,18 +17,24 @@ import java.util.*;
 public class TransferController {
     private final TransferService service;
     private final TransferQueryService queries;
+    private final DeviceService devices;
 
-    public TransferController(TransferService service, TransferQueryService queries) {
+    public TransferController(TransferService service, TransferQueryService queries, DeviceService devices) {
         this.service = service;
         this.queries = queries;
+        this.devices = devices;
     }
 
     @PostMapping("/internal")
     @ResponseStatus(HttpStatus.CREATED)
     public Response internal(@AuthenticationPrincipal Jwt jwt,
                              @RequestHeader("Idempotency-Key") String idempotencyKey,
+                             @RequestHeader(value = "X-Device-Id", required = false) String deviceId,
+                             @RequestHeader(value = "X-Device-Signature", required = false) String signature,
                              @Valid @RequestBody Request req) {
-        return service.transfer(Caller.verified(jwt), idempotencyKey, req);
+        Caller caller = devices.authenticate(Caller.verified(jwt), deviceId, signature,
+                TransferSignature.payload(idempotencyKey, req));
+        return service.transfer(caller, idempotencyKey, req);
     }
 
     @GetMapping("/{id}")

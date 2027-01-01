@@ -3,6 +3,8 @@ package com.digitalbank.payments.transfer;
 import com.digitalbank.payments.corebanking.CoreBankingClient;
 import com.digitalbank.payments.corebanking.CoreBankingClient.CoreTransfer;
 import com.digitalbank.payments.corebanking.CoreBankingException;
+import com.digitalbank.payments.device.DeviceException;
+import com.digitalbank.payments.device.UnsignedTransferPolicy;
 import com.digitalbank.payments.events.PaymentFinished;
 import com.digitalbank.payments.security.Caller;
 import com.digitalbank.payments.transfer.TransferDtos.Response;
@@ -38,13 +40,16 @@ public class TransferExecutor {
     private final CoreBankingClient coreBanking;
     private final String sepaOutgoingAccount;
     private final ApplicationEventPublisher events;
+    private final UnsignedTransferPolicy unsignedPolicy;
 
     public TransferExecutor(TransferRepository transfers, CoreBankingClient coreBanking, ApplicationEventPublisher events,
+                            UnsignedTransferPolicy unsignedPolicy,
                             @Value("${core-banking.sepa-outgoing-account}") String sepaOutgoingAccount) {
         this.transfers = transfers;
         this.coreBanking = coreBanking;
         this.sepaOutgoingAccount = sepaOutgoingAccount;
         this.events = events;
+        this.unsignedPolicy = unsignedPolicy;
     }
 
     public static String validKey(String key) {
@@ -57,20 +62,37 @@ public class TransferExecutor {
     /** Ordre déjà reçu avec cette clé : on le renvoie, en reprenant son débit s'il n'a pas été confirmé. */
     public Optional<Response> resume(Caller caller, String key) {
         return transfers.findByCustomerIdAndIdempotencyKey(caller.userId(), key)
-                .map(existing -> existing.awaitingDebit() ? execute(existing, caller) : existing)
+                .map(existing -> existing.awaitingDebit() ? execute(checkLimit(existing), caller) : existing)
                 .map(Response::from);
     }
 
     /** Enregistre l'ordre PENDING puis déplace l'argent. */
     public Response submit(Transfer order, Caller caller) {
         Transfer saved;
+        order.signedBy(caller.signedDeviceId());
         try {
             saved = transfers.saveAndFlush(order);
         } catch (DataIntegrityViolationException sameKeyAtTheSameTime) {
             // Deux requêtes simultanées avec la même clé : la première l'emporte
             return resume(caller, order.getIdempotencyKey()).orElseThrow(() -> sameKeyAtTheSameTime);
         }
+        try {
+            saved = checkLimit(saved);
+        } catch (DeviceException refused) {
+            transfers.delete(saved);   // rien n'a été envoyé à Core Banking
+            throw refused;
+        }
         return Response.from(execute(saved, caller));
+    }
+
+    /** Une seule fois par ordre : un ordre déjà envoyé à Core Banking doit toujours pouvoir être repris. */
+    private Transfer checkLimit(Transfer order) {
+        if (order.isLimitChecked()) {
+            return order;
+        }
+        unsignedPolicy.check(order);
+        order.markLimitChecked();
+        return transfers.save(order);
     }
 
     /** Enregistre un ordre déjà terminé sans mouvement d'argent (ex. instantané rejeté par la banque destinataire). */

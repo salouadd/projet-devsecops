@@ -3,6 +3,7 @@ package com.neobank.coachservice.model;
 import jakarta.persistence.*;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -11,7 +12,17 @@ import java.util.UUID;
 public class VaultLockIntent {
 
     public enum IntentStatus {
-        PENDING, CONFIRMED, EXPIRED, FAILED
+        PENDING,
+        /** Code SCA accepté, virement demandé à Core Banking, résultat pas encore connu. */
+        PROCESSING,
+        CONFIRMED, EXPIRED, FAILED
+    }
+
+    public enum Operation {
+        /** Du compte du client vers le coffre. */
+        LOCK,
+        /** Du coffre vers le compte du client. */
+        UNLOCK
     }
 
     @Id
@@ -37,6 +48,21 @@ public class VaultLockIntent {
     @Column(name = "status", nullable = false, length = 32)
     private IntentStatus status = IntentStatus.PENDING;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "operation", nullable = false, length = 16)
+    private Operation operation = Operation.LOCK;
+
+    /** Compte bancaire débité (LOCK) ou crédité (UNLOCK). Absent des intentions d'avant la V9. */
+    @Column(name = "account_number", length = 42)
+    private String accountNumber;
+
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
+
+    /** Un appel à Core Banking est en cours jusqu'à cette date. */
+    @Column(name = "claimed_until")
+    private Instant claimedUntil;
+
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
@@ -46,7 +72,10 @@ public class VaultLockIntent {
     public VaultLockIntent() {
     }
 
-    public VaultLockIntent(UUID userId, UUID vaultId, BigDecimal amount, String scaChallenge, Instant expiresAt) {
+    public VaultLockIntent(Operation operation, UUID userId, UUID vaultId, BigDecimal amount, String accountNumber,
+                           String scaChallenge, Instant expiresAt) {
+        this.operation = operation;
+        this.accountNumber = accountNumber;
         this.userId = userId;
         this.vaultId = vaultId;
         this.amount = amount;
@@ -58,6 +87,21 @@ public class VaultLockIntent {
 
     public boolean isExpired() {
         return !Instant.now().isBefore(expiresAt);
+    }
+
+    /** Code SCA accepté : l'opération appartient désormais à cette clé d'idempotence. */
+    public void markProcessing(String key, Duration claim) {
+        this.status = IntentStatus.PROCESSING;
+        this.idempotencyKey = key;
+        claim(claim);
+    }
+
+    public void claim(Duration duration) {
+        this.claimedUntil = Instant.now().plus(duration);
+    }
+
+    public boolean isClaimed() {
+        return claimedUntil != null && Instant.now().isBefore(claimedUntil);
     }
 
     public void markConfirmed() {
@@ -86,6 +130,22 @@ public class VaultLockIntent {
 
     public UUID getUserId() {
         return userId;
+    }
+
+    public Operation getOperation() {
+        return operation;
+    }
+
+    public String getAccountNumber() {
+        return accountNumber;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public Instant getClaimedUntil() {
+        return claimedUntil;
     }
 
     public UUID getVaultId() {

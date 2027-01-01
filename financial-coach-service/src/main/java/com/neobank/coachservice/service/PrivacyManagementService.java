@@ -3,6 +3,7 @@ package com.neobank.coachservice.service;
 import com.neobank.coachservice.dto.PrivacyDTOs.*;
 import com.neobank.coachservice.model.AuditLog;
 import com.neobank.coachservice.model.SmartVault;
+import com.neobank.coachservice.model.VaultLockIntent;
 import com.neobank.coachservice.model.UserConsent;
 import com.neobank.coachservice.exception.DataErasureBlockedException;
 import com.neobank.coachservice.repository.*;
@@ -109,6 +110,8 @@ public class PrivacyManagementService {
                 .map(intent -> new LockIntentExportItem(
                         intent.getId(),
                         intent.getVaultId(),
+                        intent.getOperation().name(),
+                        intent.getAccountNumber(),
                         intent.getAmount(),
                         intent.getStatus().name(),
                         intent.getFailedAttempts(),
@@ -147,7 +150,10 @@ public class PrivacyManagementService {
         boolean hasBalance = activeVaults.stream()
                 .anyMatch(v -> v.getCurrentBalance().compareTo(BigDecimal.ZERO) > 0);
 
-        if (hasBalance) {
+        // Un virement de coffre au résultat encore inconnu compte comme de l'argent en attente
+        boolean movingMoney = intentRepository.existsByUserIdAndStatus(userId, VaultLockIntent.IntentStatus.PROCESSING);
+
+        if (hasBalance || movingMoney) {
             throw new DataErasureBlockedException();
         }
 

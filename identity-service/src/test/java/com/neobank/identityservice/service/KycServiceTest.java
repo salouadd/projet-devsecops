@@ -70,6 +70,26 @@ class KycServiceTest {
     }
 
     @Test
+    void documentAlreadyVerifiedForAnotherUserCannotBeVerifiedAgain() {
+        User user = userWithStatus(UserStatus.PENDING_KYC);
+        KycRecord record = record(user, KycStatus.PENDING);
+        record.setDocumentNumberHash("empreinte");
+        when(kycRecordRepository.findById(record.getId())).thenReturn(Optional.of(record));
+        when(kycRecordRepository.existsByDocumentNumberHashAndVerificationStatusAndUserIdNot(
+                "empreinte", KycStatus.VERIFIED, user.getId())).thenReturn(true);
+
+        assertThrows(InvalidKycTransitionException.class, () -> kycService.verifyDocument(record.getId()));
+
+        assertEquals(KycStatus.PENDING, record.getVerificationStatus());
+        assertEquals(UserStatus.PENDING_KYC, user.getStatus());
+        // le verrou est pris AVANT la vérification, sinon deux validations simultanées passeraient toutes les deux
+        var order = org.mockito.Mockito.inOrder(kycRecordRepository);
+        order.verify(kycRecordRepository).lockDocumentNumber("empreinte");
+        order.verify(kycRecordRepository).existsByDocumentNumberHashAndVerificationStatusAndUserIdNot(
+                "empreinte", KycStatus.VERIFIED, user.getId());
+    }
+
+    @Test
     void rejectionKeepsUserInPendingKyc() {
         User user = userWithStatus(UserStatus.PENDING_KYC);
         KycRecord record = record(user, KycStatus.PENDING);
@@ -285,6 +305,8 @@ class KycServiceTest {
         return KycRecord.builder()
                 .id(UUID.randomUUID())
                 .user(user)
+                .documentType(DocumentType.PASSPORT)
+                .documentNumber("AB123456")
                 .verificationStatus(status)
                 .build();
     }

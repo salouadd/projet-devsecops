@@ -59,6 +59,12 @@ services:
   # Source des transactions = Core Banking (étape 8). Compose : http://core-banking-service:8082
   transaction-service:
     base-url: ${SERVICES_TRANSACTION_SERVICE_BASE_URL:http://localhost:8082}
+  # Argent des coffres : compte technique de Core Banking et compte de service du Coach (CONTRAT.md §5).
+  # Sans mot de passe, les ajouts et retraits sont refusés (503) : jamais d'argent déposé sans pouvoir le rendre.
+  vaults:
+    account-number: ${VAULTS_ACCOUNT_NUMBER:NEOBANK-VAULTS}
+    service-username: ${COACH_SERVICE_USERNAME:coach-service}
+    service-password: ${COACH_SERVICE_PASSWORD:}
   sca:
     enabled: ${SCA_PROVIDER_ENABLED:false}
     base-url: ${SCA_PROVIDER_BASE_URL:}

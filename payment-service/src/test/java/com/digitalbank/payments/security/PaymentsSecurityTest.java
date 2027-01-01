@@ -49,6 +49,7 @@ class PaymentsSecurityTest {
     @MockitoBean private TransferQueryService queries;
     @MockitoBean private BeneficiaryService beneficiaryService;
     @MockitoBean private JwtDecoder jwtDecoder;
+    @MockitoBean private com.digitalbank.payments.device.DeviceService devices;
 
     @Test
     void sansJwt_401_memeAvecUnEnteteXUserId() throws Exception {

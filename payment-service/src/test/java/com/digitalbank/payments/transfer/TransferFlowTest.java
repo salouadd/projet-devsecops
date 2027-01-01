@@ -18,6 +18,9 @@ import com.digitalbank.payments.corebanking.CoreBankingClient.CoreAccount;
 import com.digitalbank.payments.corebanking.CoreBankingClient.CoreTransfer;
 import com.digitalbank.payments.corebanking.CoreBankingException;
 import com.digitalbank.payments.corebanking.CoreBankingException.Reason;
+import com.digitalbank.payments.device.DeviceException;
+import com.digitalbank.payments.device.DeviceKeyRepository;
+import com.digitalbank.payments.device.UnsignedTransferPolicy;
 import com.digitalbank.payments.security.Caller;
 import com.digitalbank.payments.transfer.TransferDtos.Request;
 import java.math.BigDecimal;
@@ -43,6 +46,7 @@ class TransferFlowTest {
     private InstantTransferService instant;
     private BeneficiaryRepository beneficiaries;
     private SimulatedBank bank;
+    private DeviceKeyRepository devices;
     private org.springframework.context.ApplicationEventPublisher events;
 
     @BeforeEach
@@ -51,6 +55,7 @@ class TransferFlowTest {
         core = mock(CoreBankingClient.class);
         beneficiaries = mock(BeneficiaryRepository.class);
         bank = mock(SimulatedBank.class);
+        devices = mock(DeviceKeyRepository.class);
         events = mock(org.springframework.context.ApplicationEventPublisher.class);
         when(repository.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
         when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
@@ -58,7 +63,8 @@ class TransferFlowTest {
         when(core.findAccount(ALICE_IBAN, "alice-jwt"))
                 .thenReturn(new CoreAccount(UUID.randomUUID(), ALICE_IBAN, alice.userId(), "EUR", "ACTIVE"));
 
-        TransferExecutor executor = new TransferExecutor(repository, core, events, SEPA_OUT);
+        TransferExecutor executor = new TransferExecutor(repository, core, events,
+                new UnsignedTransferPolicy(devices, repository, new BigDecimal("1000")), SEPA_OUT);
         internal = new TransferService(core, executor);
         sepa = new SepaTransferService(internal, executor, beneficiaries);
         instant = new InstantTransferService(sepa, executor, bank);
@@ -82,6 +88,56 @@ class TransferFlowTest {
         assertThat(response.status()).isEqualTo(TransferStatus.COMPLETED);
         verify(core).transferAsUser(eq(ALICE_IBAN), eq(BOB_IBAN), eq(new BigDecimal("25.00")),
                 eq("loyer (Payment INTERNAL " + response.id() + ")"), eq("payment-" + response.id()), eq("alice-jwt"));
+    }
+
+    // ---- Signature du téléphone
+
+    private void clientAvecTelephone(String dejaVireSansSignature) {
+        when(devices.existsByCustomerId(alice.userId())).thenReturn(true);
+        when(repository.sumUnsignedSince(eq(alice.userId()), any())).thenReturn(new BigDecimal(dejaVireSansSignature));
+    }
+
+    @Test
+    void clientAvecTelephone_virementNonSigneAuDessusDuPlafond_refuseSansMouvement() {
+        clientAvecTelephone("1000.01");   // l'ordre en cours est compris dans la somme
+
+        assertThatThrownBy(() -> internal.transfer(alice, "d1", request()))
+                .isInstanceOfSatisfying(DeviceException.class,
+                        e -> assertThat(e.code()).isEqualTo(DeviceException.Code.DEVICE_SIGNATURE_REQUIRED));
+        verify(repository).delete(any(Transfer.class));
+        verify(core, never()).transferAsUser(anyString(), anyString(), any(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void clientAvecTelephone_signeOuSousLePlafond_accepte() {
+        coreAccepte();
+        clientAvecTelephone("5000");
+        UUID phone = UUID.randomUUID();
+        assertThat(internal.transfer(alice.signedBy(phone), "d2", request()).status()).isEqualTo(TransferStatus.COMPLETED);
+        var saved = org.mockito.ArgumentCaptor.forClass(Transfer.class);
+        verify(repository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getSignedDeviceId()).isEqualTo(phone);
+
+        clientAvecTelephone("1000.00");
+        assertThat(internal.transfer(alice, "d3", request()).status()).isEqualTo(TransferStatus.COMPLETED);
+    }
+
+    @Test
+    void clientSansTelephone_aucunPlafond() {
+        coreAccepte();
+        when(repository.sumUnsignedSince(any(), any())).thenReturn(new BigDecimal("99999"));
+        assertThat(internal.transfer(alice, "d4", request()).status()).isEqualTo(TransferStatus.COMPLETED);
+    }
+
+    @Test
+    void ordreDejaEnvoyeACoreBanking_seReprendMemeSiLePlafondEstDepasseDepuis() {
+        Transfer sent = new Transfer(alice.userId(), "d5", ALICE_IBAN, BOB_IBAN, new BigDecimal("25.00"), "EUR",
+                TransferStatus.PENDING, null);
+        sent.markLimitChecked();
+        when(repository.findByCustomerIdAndIdempotencyKey(alice.userId(), "d5")).thenReturn(Optional.of(sent));
+        clientAvecTelephone("5000");
+        coreAccepte();
+        assertThat(internal.transfer(alice, "d5", request()).status()).isEqualTo(TransferStatus.COMPLETED);
     }
 
     @Test

@@ -18,6 +18,8 @@ class CoachRepository @Inject constructor(
     suspend fun deleteVault(id: String) = coachApiService.deleteVault(id)
     suspend fun createLockIntent(id: String, request: LockIntentRequest) = coachApiService.createLockIntent(id, request)
     suspend fun confirmLock(id: String, idempotencyKey: String, request: LockConfirmRequest) = coachApiService.confirmLock(id, idempotencyKey, request)
+    suspend fun createUnlockIntent(id: String, request: LockIntentRequest) = coachApiService.createUnlockIntent(id, request)
+    suspend fun confirmUnlock(id: String, idempotencyKey: String, request: LockConfirmRequest) = coachApiService.confirmUnlock(id, idempotencyKey, request)
     suspend fun getConsent() = coachApiService.getConsent()
     suspend fun updateConsent(request: UpdateConsentRequest) = coachApiService.updateConsent(request)
     suspend fun analyzeBudget(request: AiAnalysisRequest) = coachApiService.analyzeBudget(request)

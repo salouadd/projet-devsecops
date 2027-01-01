@@ -37,7 +37,7 @@ public class VaultLockController {
         UUID userId = userId(jwt);
         String ip = servletRequest.getRemoteAddr();
 
-        LockIntentResponse response = lockService.createLockIntent(userId, vaultId, request, ip);
+        LockIntentResponse response = lockService.createLockIntent(userId, vaultId, request, ip, jwt.getTokenValue());
         return ResponseEntity.ok(response);
     }
 
@@ -53,7 +53,32 @@ public class VaultLockController {
         UUID userId = userId(jwt);
         String ip = servletRequest.getRemoteAddr();
 
-        LockConfirmResponse response = lockService.confirmLock(userId, vaultId, idempotencyKey, request, ip);
+        LockConfirmResponse response = lockService.confirmLock(userId, vaultId, idempotencyKey, request, ip, jwt.getTokenValue());
         return ResponseEntity.ok(response);
+    }
+
+    /** Retrait : du coffre vers un compte du client, mêmes étapes et même code SCA que l'ajout. */
+    @PostMapping("/unlock-intent")
+    public ResponseEntity<LockIntentResponse> createUnlockIntent(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID vaultId,
+            @Valid @RequestBody LockIntentRequest request,
+            HttpServletRequest servletRequest) {
+
+        return ResponseEntity.ok(lockService.createUnlockIntent(
+                userId(jwt), vaultId, request, servletRequest.getRemoteAddr(), jwt.getTokenValue()));
+    }
+
+    @PostMapping("/unlock-confirm")
+    public ResponseEntity<LockConfirmResponse> confirmUnlock(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID vaultId,
+            @RequestHeader("Idempotency-Key")
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._~-]{1,128}") String idempotencyKey,
+            @Valid @RequestBody LockConfirmRequest request,
+            HttpServletRequest servletRequest) {
+
+        return ResponseEntity.ok(lockService.confirmUnlock(
+                userId(jwt), vaultId, idempotencyKey, request, servletRequest.getRemoteAddr()));
     }
 }

@@ -37,7 +37,8 @@ class ErrorHandlingInterceptor @Inject constructor(
                 )
             }
 
-            if (code == 401) {
+            // Un 401 à la déconnexion concerne l'ancien jeton, pas la session ouverte depuis
+            if (code == 401 && response.request.url.encodedPath != "/api/users/logout") {
                 sessionManager.expireSession()
             }
 

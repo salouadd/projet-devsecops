@@ -2,6 +2,7 @@ package com.banking.corebanking.internal;
 
 import com.banking.corebanking.account.Account;
 import com.banking.corebanking.account.AccountRepository;
+import com.banking.corebanking.account.TechnicalAccounts;
 import com.banking.corebanking.transaction.Transaction;
 import com.banking.corebanking.transaction.TransactionRepository;
 import com.banking.corebanking.transaction.TransactionType;
@@ -65,24 +66,31 @@ public class InflowService {
                         PageRequest.of(0, MAX_ITEMS))
                 .stream()
                 .map(this::toItem)
+                .flatMap(Optional::stream)
                 .toList();
     }
 
-    private InflowItem toItem(Transaction t) {
+    /**
+     * Vide pour un virement venu d'un compte technique (retrait d'un coffre, remboursement SEPA) : le client récupère
+     * son propre argent, ce n'est pas un revenu et le Coach ne doit pas y voir un salaire.
+     */
+    private Optional<InflowItem> toItem(Transaction t) {
         String label = t.getDescription();
-        String counterparty = t.getTransactionType() == TransactionType.TRANSFER_CREDIT
-                ? sourceAccountNumber(t.getTransferReference()).orElse(label)
-                : label;
-        return new InflowItem(t.getId().toString(), t.getAmount(), counterparty, label,
-                t.getCreatedAt().atZone(ZoneOffset.UTC).toLocalDate(), "CREDIT");
+        Optional<Account> source = t.getTransactionType() == TransactionType.TRANSFER_CREDIT
+                ? sourceAccount(t.getTransferReference()) : Optional.empty();
+        if (source.filter(a -> TechnicalAccounts.BANK_CUSTOMER_ID.equals(a.getCustomerId())).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(new InflowItem(t.getId().toString(), t.getAmount(),
+                source.map(Account::getAccountNumber).orElse(label), label,
+                t.getCreatedAt().atZone(ZoneOffset.UTC).toLocalDate(), "CREDIT"));
     }
 
-    /** Pour un virement reçu : le numéro du compte émetteur, comme sur un relevé bancaire. */
-    private Optional<String> sourceAccountNumber(String transferReference) {
+    /** Pour un virement reçu : le compte émetteur (son numéro est affiché, comme sur un relevé bancaire). */
+    private Optional<Account> sourceAccount(String transferReference) {
         try {
             return transferRepository.findById(UUID.fromString(transferReference))
-                    .flatMap(transfer -> accountRepository.findById(transfer.getSourceAccountId()))
-                    .map(Account::getAccountNumber);
+                    .flatMap(transfer -> accountRepository.findById(transfer.getSourceAccountId()));
         } catch (IllegalArgumentException | NullPointerException noValidReference) {
             return Optional.empty();
         }

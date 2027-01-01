@@ -20,8 +20,11 @@ class AuthInterceptor @Inject constructor(
         val traceId = UUID.randomUUID().toString()
         requestBuilder.header("X-Trace-Id", traceId)
 
-        sessionManager.getToken()?.let { token ->
-            requestBuilder.header("Authorization", "Bearer $token")
+        // La déconnexion envoie elle-même le jeton à révoquer
+        if (originalRequest.header("Authorization") == null) {
+            sessionManager.getToken()?.let { token ->
+                requestBuilder.header("Authorization", "Bearer $token")
+            }
         }
 
         return chain.proceed(requestBuilder.build())

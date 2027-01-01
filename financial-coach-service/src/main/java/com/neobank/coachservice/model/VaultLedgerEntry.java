@@ -32,19 +32,25 @@ public class VaultLedgerEntry {
     @Column(name = "entry_type", nullable = false, length = 16)
     private String entryType;
 
+    /** Virement Core Banking qui a déplacé l'argent. Null : écriture d'avant la V9, sans argent derrière. */
+    @Column(name = "core_transfer_id")
+    private UUID coreTransferId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
     public VaultLedgerEntry() {
     }
 
-    public VaultLedgerEntry(UUID userId, UUID vaultId, UUID intentId, String idempotencyKey, BigDecimal amount, String entryType) {
+    public VaultLedgerEntry(UUID userId, UUID vaultId, UUID intentId, String idempotencyKey, BigDecimal amount,
+                            String entryType, UUID coreTransferId) {
         this.userId = userId;
         this.vaultId = vaultId;
         this.intentId = intentId;
         this.idempotencyKey = idempotencyKey;
         this.amount = amount;
         this.entryType = entryType;
+        this.coreTransferId = coreTransferId;
         this.createdAt = Instant.now();
     }
 
@@ -74,6 +80,10 @@ public class VaultLedgerEntry {
 
     public String getEntryType() {
         return entryType;
+    }
+
+    public UUID getCoreTransferId() {
+        return coreTransferId;
     }
 
     public Instant getCreatedAt() {

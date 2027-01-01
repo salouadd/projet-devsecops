@@ -102,6 +102,10 @@ const codeMessages: Record<string, string> = {
   CONFLICT: 'Cette opération entre en conflit avec l’état actuel.',
   CURRENCY_MISMATCH: 'Les devises des comptes ne correspondent pas.',
   DATA_ERASURE_BLOCKED: 'La suppression des données ne peut pas être effectuée.',
+  DEVICE_SIGNATURE_INVALID:
+    'La signature de votre téléphone n’est pas valide. Reconnectez-vous dans l’application mobile.',
+  DEVICE_SIGNATURE_REQUIRED:
+    'Ce virement dépasse le plafond journalier du site web. Faites-le dans l’application mobile, qui le signe avec votre téléphone.',
   EMAIL_ALREADY_EXISTS: 'Cette adresse e-mail est déjà utilisée.',
   FORBIDDEN: 'Vous n’avez pas les droits nécessaires.',
   IDEMPOTENCY_CONFLICT: 'Cette opération est en conflit avec une demande précédente.',
@@ -109,6 +113,8 @@ const codeMessages: Record<string, string> = {
   INTERNAL_ERROR: 'Une erreur est survenue. Réessayez plus tard.',
   INVALID_APK: 'Ce fichier APK a été refusé par le contrôle de sécurité.',
   NETWORK_ERROR: 'Service momentanément indisponible.',
+  OPERATION_IN_PROGRESS: 'Cette opération est en cours. Réessayez dans quelques secondes.',
+  RECENT_LOGIN_REQUIRED: 'Reconnectez-vous pour effectuer cette action.',
   NOT_FOUND: 'La ressource demandée est introuvable.',
   PAYLOAD_TOO_LARGE: 'Le fichier ou la demande dépasse la taille maximale autorisée.',
   SCA_ATTEMPTS_EXCEEDED: 'Le nombre de tentatives de vérification est dépassé.',

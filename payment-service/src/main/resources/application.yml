@@ -46,6 +46,10 @@ core-banking:
   service-username: ${CORE_BANKING_SERVICE_USERNAME:payment-service}
   service-password: ${CORE_BANKING_SERVICE_PASSWORD:}
 
+# Client avec un téléphone enrôlé : total des virements NON signés par ce téléphone accepté sur 24 h (CONTRAT.md §4.3)
+payments:
+  unsigned-daily-limit: ${UNSIGNED_TRANSFER_DAILY_LIMIT:1000}
+
 management:
   endpoints:
     web:

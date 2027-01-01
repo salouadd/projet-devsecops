@@ -113,6 +113,7 @@ public class KycService {
     @Transactional
     public KycDocumentResponse verifyDocument(UUID documentId) {
         KycRecord record = findPendingRecord(documentId);
+        rejectIfVerifiedForAnotherUser(record);
 
         record.setVerificationStatus(KycStatus.VERIFIED);
         record.setVerifiedAt(OffsetDateTime.now());
@@ -137,6 +138,24 @@ public class KycService {
 
         KycRecord savedRecord = kycRecordRepository.save(record);
         return mapToResponse(savedRecord);
+    }
+
+    /**
+     * Le contrôle fait à l'envoi ne suffit pas : deux clients peuvent envoyer la même pièce tant qu'aucune n'est
+     * validée. Il est refait ici, sous verrou, pour qu'une pièce ne soit jamais validée pour deux clients.
+     */
+    private void rejectIfVerifiedForAnotherUser(KycRecord record) {
+        String fingerprint = record.getDocumentNumberHash();
+        if (fingerprint == null) {   // pièce d'avant l'empreinte
+            fingerprint = crypto.documentFingerprint(record.getDocumentType().name(), readDocumentNumber(record));
+            record.setDocumentNumberHash(fingerprint);
+        }
+        kycRecordRepository.lockDocumentNumber(fingerprint);
+        if (kycRecordRepository.existsByDocumentNumberHashAndVerificationStatusAndUserIdNot(
+                fingerprint, KycStatus.VERIFIED, record.getUser().getId())) {
+            throw new InvalidKycTransitionException(
+                    "Cette pièce d'identité est déjà validée pour un autre client : rejetez ce document");
+        }
     }
 
     private KycRecord findPendingRecord(UUID documentId) {

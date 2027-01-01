@@ -37,6 +37,8 @@ import com.banking.corebanking.transaction.TransactionService;
 import com.banking.corebanking.transaction.TransactionServiceV2;
 import com.banking.corebanking.transfer.TransferController;
 import com.banking.corebanking.transfer.TransferRequest;
+import com.banking.corebanking.transfer.Transfer;
+import com.banking.corebanking.transfer.TransferResponse;
 import com.banking.corebanking.transfer.TransferService;
 import java.math.BigDecimal;
 import java.util.List;
@@ -69,7 +71,9 @@ import org.springframework.test.web.servlet.MockMvc;
         "security.jwt.issuer=identity-service",
         "security.jwt.audience=neobank-api",
         "PAYMENT_SERVICE_PASSWORD=test-payment-password",
-        "banking.technical-accounts.sepa-outgoing=NEOBANK-SEPA-OUT"
+        "COACH_SERVICE_PASSWORD=test-coach-password",
+        "banking.technical-accounts.sepa-outgoing=NEOBANK-SEPA-OUT",
+        "banking.technical-accounts.vaults=NEOBANK-VAULTS"
 })
 class AccessControlWebTest {
 
@@ -297,6 +301,74 @@ class AccessControlWebTest {
                 .andExpect(status().isCreated());
         verify(transferService).createTransfer(eq("refund-1"),
                 eq(new TransferRequest(technical.getId(), aliceAccount.getId(), new BigDecimal("10.00"), "test")));
+    }
+
+    // ------------------------------------------------------------------ coffres (Financial Coach)
+
+    private Account vaults() {
+        Account technical = new Account("NEOBANK-VAULTS", TechnicalAccounts.BANK_CUSTOMER_ID,
+                AccountType.CHECKING, CurrencyCode.MAD);
+        when(accountService.findByAccountNumber("NEOBANK-VAULTS")).thenReturn(AccountResponse.from(technical));
+        return technical;
+    }
+
+    @Test
+    void compteDeServiceCoachVireDepuisLeCompteDesCoffresSeulement() throws Exception {
+        numerosConnus();
+        sepaOutgoing();
+        Account vaults = vaults();
+        mvc.perform(post("/api/v2/transfers/by-account-number").with(httpBasic("coach-service", "test-coach-password"))
+                        .header("Idempotency-Key", "vault-1").contentType(MediaType.APPLICATION_JSON)
+                        .content(byNumberJson("NEOBANK-VAULTS", aliceAccount.getAccountNumber())))
+                .andExpect(status().isCreated());
+        verify(transferService).createTransfer(eq("vault-1"),
+                eq(new TransferRequest(vaults.getId(), aliceAccount.getId(), new BigDecimal("10.00"), "test")));
+
+        for (String source : List.of("NEOBANK-SEPA-OUT", bobAccount.getAccountNumber())) {
+            mvc.perform(post("/api/v2/transfers/by-account-number").with(httpBasic("coach-service", "test-coach-password"))
+                            .header("Idempotency-Key", "vault-2").contentType(MediaType.APPLICATION_JSON)
+                            .content(byNumberJson(source, aliceAccount.getAccountNumber())))
+                    .andExpect(status().isNotFound());
+        }
+        mvc.perform(get("/api/v1/accounts/{id}/balance", aliceAccount.getId())
+                        .with(httpBasic("coach-service", "test-coach-password")))
+                .andExpect(status().isForbidden());
+        verify(transferService, never()).createTransfer(eq("vault-2"), any());
+    }
+
+    @Test
+    void nulAutreQueLeCompteDesCoffresNePeutEtreDebiteParUnClientNiParPayments() throws Exception {
+        numerosConnus();
+        vaults();
+        mvc.perform(post("/api/v2/transfers/by-account-number").with(user(ALICE))
+                        .header("Idempotency-Key", "vault-3").contentType(MediaType.APPLICATION_JSON)
+                        .content(byNumberJson("NEOBANK-VAULTS", aliceAccount.getAccountNumber())))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/v2/transfers/by-account-number")
+                        .with(httpBasic("payment-service", "test-payment-password"))
+                        .header("Idempotency-Key", "vault-4").contentType(MediaType.APPLICATION_JSON)
+                        .content(byNumberJson("NEOBANK-VAULTS", aliceAccount.getAccountNumber())))
+                .andExpect(status().isNotFound());
+        verify(transferService, never()).createTransfer(any(), any());
+    }
+
+    @Test
+    void rechercheParCleDIdempotence_reserveeAuCoachEtAuCompteDesCoffres() throws Exception {
+        Account vaults = vaults();
+        when(transferService.findByIdempotencyKey("vault-ok")).thenReturn(Optional.of(transfer(aliceAccount, vaults)));
+        when(transferService.findByIdempotencyKey("payment-x")).thenReturn(Optional.of(transfer(aliceAccount, bobAccount)));
+        when(transferService.findByIdempotencyKey("absent")).thenReturn(Optional.empty());
+
+        var coach = httpBasic("coach-service", "test-coach-password");
+        mvc.perform(get("/api/v2/transfers/by-idempotency-key/vault-ok").with(coach)).andExpect(status().isOk());
+        mvc.perform(get("/api/v2/transfers/by-idempotency-key/payment-x").with(coach)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v2/transfers/by-idempotency-key/absent").with(coach)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v2/transfers/by-idempotency-key/vault-ok").with(user(ALICE))).andExpect(status().isForbidden());
+    }
+
+    private static TransferResponse transfer(Account from, Account to) {
+        return TransferResponse.from(new Transfer("k", from.getId(), to.getId(), new BigDecimal("10.00"),
+                CurrencyCode.MAD, "test"));
     }
 
     @Test

@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.neobank.mobile.core.network.ApiError
 import com.neobank.mobile.core.network.ApiException
 import com.neobank.mobile.core.network.UserMessages
+import com.neobank.mobile.core.security.NoSigner
 import com.neobank.mobile.core.security.SessionManager
 import com.neobank.mobile.feature.accounts.data.AccountsApiService
 import com.neobank.mobile.feature.accounts.data.AccountsRepository
@@ -47,7 +48,7 @@ class ScreensErrorMessageTest {
         COROUTINE_SUSPENDED
     } as T
 
-    private fun auth(error: Throwable) = AuthRepository(failing<AuthApiService>(error), SessionManager())
+    private fun auth(error: Throwable) = AuthRepository(failing<AuthApiService>(error), SessionManager(), NoSigner)
 
     private fun login(error: Throwable) = LoginViewModel(auth(error)).run {
         login("a@test.ma", "secret")
@@ -55,8 +56,8 @@ class ScreensErrorMessageTest {
     }
 
     private fun messages(error: Throwable): Map<String, String?> {
-        val accounts = AccountsRepository(failing<AccountsApiService>(error))
-        val payments = PaymentsRepository(failing<PaymentsApiService>(error))
+        val accounts = AccountsRepository(failing<AccountsApiService>(error), SessionManager())
+        val payments = PaymentsRepository(failing<PaymentsApiService>(error), SessionManager())
         val coach = CoachRepository(failing<CoachApiService>(error))
         val beneficiaries = BeneficiariesViewModel(payments).apply { addBeneficiary("Ali", "FR7630006000011234567890189", null) }
         return mapOf(
@@ -73,11 +74,11 @@ class ScreensErrorMessageTest {
             "historique" to (TransfersHistoryViewModel(payments).uiState.value as TransfersHistoryUiState.Error).message,
             "detail virement" to (TransferDetailViewModel(payments, SavedStateHandle(mapOf("transferId" to "t")))
                 .uiState.value as TransferDetailUiState.Error).message,
-            "virement" to (TransferAssistantViewModel(accounts, payments).uiState.value as TransferUiState.Form).error,
+            "virement" to (TransferAssistantViewModel(accounts, payments, NoSigner).uiState.value as TransferUiState.Form).error,
             "notifications" to (NotificationsViewModel(
                 NotificationsRepository(failing<NotificationsApiService>(error)), failing<AuthApiService>(error)
             ).uiState.value as NotificationsUiState.Error).message,
-            "coach" to (CoachViewModel(coach).uiState.value as? CoachUiState.Error)?.message,
+            "coach" to (CoachViewModel(coach, accounts).uiState.value as? CoachUiState.Error)?.message,
             "double authentification" to TwoFactorViewModel(coach).uiState.value.error,
             "identite" to (KycViewModel(KycRepository(failing<KycApiService>(error))).uiState.value as KycUiState.Error).message,
         )

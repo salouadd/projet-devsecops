@@ -35,9 +35,9 @@ data class BudgetProfileDto(
     val userId: String,
     @Serializable(with = CoachBigDecimalSerializer::class)
     val netMonthlyIncome: BigDecimal,
-    val needsRatio: Double,
-    val wantsRatio: Double,
-    val savingsRatio: Double,
+    val needsRatio: Int,
+    val wantsRatio: Int,
+    val savingsRatio: Int,
     val version: Int? = null,
     val lastUpdated: String? = null
 )
@@ -46,18 +46,18 @@ data class BudgetProfileDto(
 data class UpsertProfileRequest(
     @Serializable(with = CoachBigDecimalSerializer::class)
     val netMonthlyIncome: BigDecimal,
-    val needsRatio: Double,
-    val wantsRatio: Double,
-    val savingsRatio: Double
+    val needsRatio: Int,
+    val wantsRatio: Int,
+    val savingsRatio: Int
 )
 
 @Serializable
 data class AllocationRequest(
     @Serializable(with = CoachBigDecimalSerializer::class)
     val netMonthlyIncome: BigDecimal,
-    val customNeedsRatio: Double? = null,
-    val customWantsRatio: Double? = null,
-    val customSavingsRatio: Double? = null
+    val customNeedsRatio: Int? = null,
+    val customWantsRatio: Int? = null,
+    val customSavingsRatio: Int? = null
 )
 
 @Serializable
@@ -72,9 +72,9 @@ data class AllocationResponse(
     val savingsAllocation: BigDecimal,
     @Serializable(with = CoachBigDecimalSerializer::class)
     val roundingAdjustment: BigDecimal,
-    val appliedNeedsRatio: Double,
-    val appliedWantsRatio: Double,
-    val appliedSavingsRatio: Double
+    val appliedNeedsRatio: Int,
+    val appliedWantsRatio: Int,
+    val appliedSavingsRatio: Int
 )
 
 @Serializable
@@ -144,7 +144,8 @@ data class RenameVaultRequest(
 @Serializable
 data class LockIntentRequest(
     @Serializable(with = CoachBigDecimalSerializer::class)
-    val amount: BigDecimal
+    val amount: BigDecimal,
+    val accountNumber: String
 )
 
 @Serializable

@@ -34,6 +34,8 @@ spec:
             - {name: SPRING_DATASOURCE_USERNAME, value: "coach"}
             - {name: SPRING_DATASOURCE_PASSWORD, valueFrom: {secretKeyRef: {name: neobank-secrets, key: COACH_DB_PASSWORD}}}
             - {name: SERVICES_TRANSACTION_SERVICE_BASE_URL, value: "http://core-banking-service:8082"}
+            - {name: COACH_SERVICE_PASSWORD, valueFrom: {secretKeyRef: {name: neobank-secrets, key: COACH_SERVICE_PASSWORD}}}
+            - {name: VAULTS_ACCOUNT_NUMBER, value: "NEOBANK-VAULTS"}
             - {name: GROQ_API_KEY, valueFrom: {secretKeyRef: {name: neobank-secrets, key: GROQ_API_KEY}}}
             - {name: SCA_TOTP_ENABLED, value: "true"}
             - {name: SCA_TOTP_ENCRYPTION_KEY, valueFrom: {secretKeyRef: {name: neobank-secrets, key: SCA_TOTP_ENCRYPTION_KEY}}}

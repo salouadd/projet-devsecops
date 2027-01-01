@@ -60,6 +60,14 @@ public class TransferService {
                 .orElseThrow(() -> new ResourceNotFoundException("Transfer not found: " + id)));
     }
 
+    /** Virement déjà fait avec cette clé, s'il existe : permet à un appelant de lever un doute après un délai dépassé. */
+    @Transactional(readOnly = true)
+    public Optional<TransferResponse> findByIdempotencyKey(String idempotencyKey) {
+        return idempotencyRepository.findByIdempotencyKeyAndOperation(idempotencyKey, "TRANSFER")
+                .flatMap(record -> transferRepository.findById(record.getResultId()))
+                .map(TransferResponse::from);
+    }
+
     @Transactional
     public TransferResponse createTransfer(String idempotencyKey, TransferRequest request) {
         // Idempotency-Key est obligatoire pour les virements

@@ -15,19 +15,25 @@ interface PaymentsApiService {
     @POST("api/payments/transfers/internal")
     suspend fun createInternalTransfer(
         @Header("Idempotency-Key") idempotencyKey: String,
-        @Body request: InternalTransferRequest
+        @Body request: InternalTransferRequest,
+        @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Signature") signature: String?
     ): TransferDto
 
     @POST("api/payments/transfers/sepa")
     suspend fun createSepaTransfer(
         @Header("Idempotency-Key") idempotencyKey: String,
-        @Body request: BeneficiaryTransferRequest
+        @Body request: BeneficiaryTransferRequest,
+        @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Signature") signature: String?
     ): TransferDto
 
     @POST("api/payments/transfers/instant")
     suspend fun createInstantTransfer(
         @Header("Idempotency-Key") idempotencyKey: String,
-        @Body request: BeneficiaryTransferRequest
+        @Body request: BeneficiaryTransferRequest,
+        @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Signature") signature: String?
     ): TransferDto
 
     @GET("api/payments/transfers")
@@ -37,4 +43,8 @@ interface PaymentsApiService {
     suspend fun getTransfer(
         @Path("id") id: String
     ): TransferDto
+
+    /** Enregistre la clé publique de ce téléphone (connexion de moins de 5 minutes exigée). */
+    @POST("api/payments/devices")
+    suspend fun enrollDevice(@Body request: EnrollDeviceRequest): DeviceDto
 }

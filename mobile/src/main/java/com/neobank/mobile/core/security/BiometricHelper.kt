@@ -7,6 +7,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import java.security.Signature
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,7 +23,8 @@ class BiometricHelper @Inject constructor() {
         activity: FragmentActivity,
         title: String = "Confirmation biométrique",
         subtitle: String = "Veuillez vous authentifier pour confirmer le virement",
-        onSuccess: () -> Unit,
+        toUnlock: Signature? = null,
+        onSuccess: (Signature?) -> Unit,
         onError: (String) -> Unit,
         onFailed: () -> Unit
     ) {
@@ -33,7 +35,7 @@ class BiometricHelper @Inject constructor() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
-                    onSuccess()
+                    onSuccess(result.cryptoObject?.signature)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -54,7 +56,8 @@ class BiometricHelper @Inject constructor() {
             .setAllowedAuthenticators(authenticators())
             .build()
 
-        biometricPrompt.authenticate(promptInfo)
+        if (toUnlock == null) biometricPrompt.authenticate(promptInfo)
+        else biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(toUnlock))
     }
 
     /**

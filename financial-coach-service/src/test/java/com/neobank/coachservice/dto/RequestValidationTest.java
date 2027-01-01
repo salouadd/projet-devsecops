@@ -64,12 +64,14 @@ class RequestValidationTest {
                 "Projet", com.neobank.coachservice.model.SmartVault.VaultType.GOAL,
                 new BigDecimal("10000000.01"), null
         ));
-        var excessiveLockAmount = validate(new LockIntentRequest(new BigDecimal("50000.01")));
-        var fractionalLockAmount = validate(new LockIntentRequest(new BigDecimal("1.001")));
+        var excessiveLockAmount = validate(new LockIntentRequest(new BigDecimal("50000.01"), "FR76"));
+        var fractionalLockAmount = validate(new LockIntentRequest(new BigDecimal("1.001"), "FR76"));
 
         assertThat(excessiveVaultGoal).isNotEmpty();
         assertThat(excessiveLockAmount).isNotEmpty();
         assertThat(fractionalLockAmount).isNotEmpty();
+        assertThat(validate(new LockIntentRequest(new BigDecimal("10"), " "))).isNotEmpty();
+        assertThat(validate(new LockIntentRequest(new BigDecimal("10"), "FR76"))).isEmpty();
     }
 
     @Test

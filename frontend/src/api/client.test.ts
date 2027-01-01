@@ -1,6 +1,6 @@
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiClient, configureApiAuth } from './client'
+import { apiClient, configureApiAuth, revokeToken } from './client'
 
 const originalAdapter = apiClient.defaults.adapter
 
@@ -66,5 +66,28 @@ describe('apiClient', () => {
       fields: { email: 'Invalid' },
     })
     expect(onUnauthorized).toHaveBeenCalledOnce()
+  })
+
+  it('revokes the given token on logout, and a 401 there does not end another session', async () => {
+    const onUnauthorized = vi.fn()
+    configureApiAuth(() => 'new-session-token', onUnauthorized)
+    let request: AxiosResponse['config'] | undefined
+    apiClient.defaults.adapter = async (config) => {
+      request = config
+      const response = {
+        config,
+        data: {},
+        headers: new AxiosHeaders(),
+        status: 401,
+        statusText: 'Unauthorized',
+      }
+      throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, response)
+    }
+
+    await expect(revokeToken('old-token')).rejects.toMatchObject({ status: 401 })
+
+    expect(request?.url).toBe('/api/users/logout')
+    expect(request?.headers.get('Authorization')).toBe('Bearer old-token')
+    expect(onUnauthorized).not.toHaveBeenCalled()
   })
 })

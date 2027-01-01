@@ -49,6 +49,9 @@ class VaultLockConcurrencyIntegrationTest {
     @MockitoBean
     private ScaProvider scaProvider;
 
+    @MockitoBean
+    private com.neobank.coachservice.client.CoreBankingVaultClient coreBanking;
+
     @Test
     void simultaneousConfirmationsWithSameKeyCreditVaultAndLedgerOnce() throws Exception {
         UUID userId = UUID.randomUUID();
@@ -61,18 +64,37 @@ class VaultLockConcurrencyIntegrationTest {
                 userId, "Concurrency test", SmartVault.VaultType.SAVINGS, new BigDecimal("1000.00"), null));
         vaultId = vault.getId();
         VaultLockIntent intent = intentRepository.saveAndFlush(new VaultLockIntent(
-                userId, vaultId, amount, "concurrency-challenge", Instant.now().plusSeconds(120)));
+                VaultLockIntent.Operation.LOCK, userId, vaultId, amount, "FR7630006000011234567890189", "concurrency-challenge", Instant.now().plusSeconds(120)));
         intentId = intent.getId();
         when(scaProvider.verifyChallenge(any())).thenReturn(true);
+        UUID coreTransferId = UUID.randomUUID();
+        when(coreBanking.moveToVaults(any(), any(), any(), any(), any())).thenAnswer(i -> {
+            Thread.sleep(500);   // le temps que l'autre requête arrive
+            return coreTransferId;
+        });
 
         try {
             LockConfirmRequest request = new LockConfirmRequest(intentId, "123456");
             CompletableFuture<?> first = CompletableFuture.supplyAsync(() ->
-                    vaultLockService.confirmLock(userId, vaultId, idempotencyKey, request, "127.0.0.1"));
+                    vaultLockService.confirmLock(userId, vaultId, idempotencyKey, request, "127.0.0.1", "client-jwt"));
             CompletableFuture<?> second = CompletableFuture.supplyAsync(() ->
-                    vaultLockService.confirmLock(userId, vaultId, idempotencyKey, request, "127.0.0.1"));
+                    vaultLockService.confirmLock(userId, vaultId, idempotencyKey, request, "127.0.0.1", "client-jwt"));
 
-            CompletableFuture.allOf(first, second).get(20, TimeUnit.SECONDS);
+// La requête arrivée pendant le virement reçoit « en cours » ; renvoyée ensuite, elle donne le même résultat
+            int inProgress = 0;
+            for (CompletableFuture<?> call : java.util.List.of(first, second)) {
+                try {
+                    call.get(20, TimeUnit.SECONDS);
+                } catch (java.util.concurrent.ExecutionException e) {
+                    assertThat(e.getCause()).isInstanceOf(
+                            com.neobank.coachservice.exception.VaultOperationPendingException.class);
+                    inProgress++;
+                }
+            }
+            assertThat(inProgress).isEqualTo(1);
+            assertThat(vaultLockService.confirmLock(userId, vaultId, idempotencyKey, request, "127.0.0.1", "client-jwt")
+                    .status()).isEqualTo("COMPLETED_IDEMPOTENT_REPLAY");
+            verify(coreBanking, times(1)).moveToVaults(any(), any(), any(), any(), any());
 
             assertThat(vaultRepository.findByIdAndUserId(vaultId, userId))
                     .get()

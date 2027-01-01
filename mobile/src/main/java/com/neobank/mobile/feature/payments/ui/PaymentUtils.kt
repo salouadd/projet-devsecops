@@ -16,6 +16,9 @@ fun mapPaymentError(error: Throwable): String {
         "CURRENCY_MISMATCH" -> "Incompatibilité de devises entre les comptes."
         "BUSINESS_RULE" -> "Règle métier non respectée (montant max dépassé: SEPA ≤ 10 000 €, Instantané ≤ 5 000 €)."
         "IDEMPOTENCY_CONFLICT" -> "Conflit d'idempotence : ce virement a déjà été soumis."
+        "DEVICE_SIGNATURE_INVALID" -> "Ce téléphone n'est plus reconnu : déconnectez-vous puis reconnectez-vous."
+        "DEVICE_SIGNATURE_REQUIRED" ->
+            "Plafond atteint pour les virements sans signature. Activez un verrouillage d'écran, puis reconnectez-vous."
         else -> UserMessages.of(error)
     }
 }

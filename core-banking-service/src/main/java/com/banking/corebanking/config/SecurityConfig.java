@@ -75,6 +75,13 @@ public class SecurityConfig {
     @Value("${PAYMENT_SERVICE_PASSWORD:}")
     private String paymentServicePassword;
 
+    /** Compte de service du Financial Coach (compte technique des coffres). Sans mot de passe, il n'existe pas. */
+    @Value("${COACH_SERVICE_USERNAME:coach-service}")
+    private String coachServiceUsername;
+
+    @Value("${COACH_SERVICE_PASSWORD:}")
+    private String coachServicePassword;
+
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
@@ -100,6 +107,13 @@ public class SecurityConfig {
                     .username(paymentServiceUsername)
                     .password(encoder.encode(paymentServicePassword))
                     .roles("PAYMENT_SERVICE")
+                    .build());
+        }
+        if (coachServicePassword != null && !coachServicePassword.isBlank()) {
+            users.createUser(User.builder()
+                    .username(coachServiceUsername)
+                    .password(encoder.encode(coachServicePassword))
+                    .roles("COACH_SERVICE")
                     .build());
         }
         return users;
@@ -138,9 +152,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/transactions").hasAnyRole(PRIVILEGED)
 
                         // Virement par IBAN : Payments (JWT de l'utilisateur, ou son compte de service pour un
-                        // remboursement SEPA ; TransferController limite ce compte au compte SEPA sortant)
+                        // remboursement SEPA) et Coach (coffres) ; TransferController limite chaque compte de service
+                        // à SON compte technique
                         .requestMatchers(HttpMethod.POST, "/api/v2/transfers/by-account-number")
-                                .hasAnyRole("USER", "ADMIN", "OPERATOR", "PAYMENT_SERVICE")
+                                .hasAnyRole("USER", "ADMIN", "OPERATOR", "PAYMENT_SERVICE", "COACH_SERVICE")
+
+                        // Le Coach vérifie si un virement au résultat inconnu (délai dépassé) a eu lieu
+                        .requestMatchers(HttpMethod.GET, "/api/v2/transfers/by-idempotency-key/*")
+                                .hasRole("COACH_SERVICE")
 
                         // Toutes les autres routes API : clients (avec contrôle de propriété) et back-office
                         .requestMatchers("/api/**").hasAnyRole("USER", "ADMIN", "OPERATOR")

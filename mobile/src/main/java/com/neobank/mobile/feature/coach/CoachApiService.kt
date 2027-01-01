@@ -50,6 +50,19 @@ interface CoachApiService {
         @Body request: LockConfirmRequest
     ): LockConfirmResponse
 
+    @POST("api/v1/coach/vaults/{id}/unlock-intent")
+    suspend fun createUnlockIntent(
+        @Path("id") id: String,
+        @Body request: LockIntentRequest
+    ): LockIntentResponse
+
+    @POST("api/v1/coach/vaults/{id}/unlock-confirm")
+    suspend fun confirmUnlock(
+        @Path("id") id: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body request: LockConfirmRequest
+    ): LockConfirmResponse
+
     @GET("api/v1/coach/me/consent")
     suspend fun getConsent(): ConsentStatusDto
 

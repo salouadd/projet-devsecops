@@ -16,6 +16,11 @@ rnd() { openssl rand -hex 24; }      # hexadécimal : aucun caractère qui casse
 
 if $K get secret neobank-secrets >/dev/null 2>&1; then
   echo "neobank-secrets existe déjà : conservé"
+  # Clé ajoutée après la première installation (compte de service du Coach) : complétée sans toucher aux autres
+  if [ -z "$($K get secret neobank-secrets -o jsonpath='{.data.COACH_SERVICE_PASSWORD}')" ]; then
+    $K patch secret neobank-secrets --type=merge --patch-file=/dev/stdin >/dev/null <<< "{\"stringData\":{\"COACH_SERVICE_PASSWORD\":\"$(rnd)\"}}"
+    echo "COACH_SERVICE_PASSWORD ajouté à neobank-secrets"
+  fi
 else
   $K create secret generic neobank-secrets \
     --from-literal=POSTGRES_PASSWORD="$(rnd)" \
@@ -28,6 +33,7 @@ else
     --from-literal=BANKING_ADMIN_PASSWORD="$(rnd)" \
     --from-literal=BANKING_OPERATOR_PASSWORD="$(rnd)" \
     --from-literal=PAYMENT_SERVICE_PASSWORD="$(rnd)" \
+    --from-literal=COACH_SERVICE_PASSWORD="$(rnd)" \
     --from-literal=SCA_TOTP_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
     --from-literal=INITIAL_ADMIN_EMAIL="$ADMIN_EMAIL" \
     --from-literal=INITIAL_ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=')" \

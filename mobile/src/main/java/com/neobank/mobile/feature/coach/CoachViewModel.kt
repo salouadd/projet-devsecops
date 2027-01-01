@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neobank.mobile.core.network.ApiException
 import com.neobank.mobile.core.network.UserMessages
+import com.neobank.mobile.feature.accounts.data.AccountDto
+import com.neobank.mobile.feature.accounts.data.AccountsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +13,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
-import java.util.UUID
 import javax.inject.Inject
 
 sealed interface CoachUiState {
@@ -24,14 +25,33 @@ sealed interface CoachUiState {
         val consent: ConsentStatusDto? = null,
         val aiConsentRequired: Boolean = false,
         val aiPlan: AiBudgetPlanDto? = null,
+        val analyzing: Boolean = false,
+        val analysisError: String? = null,
         val message: String? = null
     ) : CoachUiState
     data class Error(val message: String) : CoachUiState
 }
 
+/** LOCK : du compte vers le coffre. UNLOCK : du coffre vers le compte. */
+enum class VaultOperation { LOCK, UNLOCK }
+
+/** Ce que l'écran doit faire après une confirmation. */
+enum class VaultStep {
+    DONE,
+    /** Code refusé : en demander un autre, même opération. */
+    NEW_CODE,
+    /** Résultat inconnu : renvoyer exactement la même demande. */
+    RETRY_SAME,
+    /** Opération terminée sans effet : repartir du montant. */
+    START_AGAIN
+}
+
+data class VaultResult(val next: VaultStep, val message: String)
+
 @HiltViewModel
 class CoachViewModel @Inject constructor(
-    private val coachRepository: CoachRepository
+    private val coachRepository: CoachRepository,
+    private val accountsRepository: AccountsRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<CoachUiState>(CoachUiState.Loading)
@@ -77,7 +97,7 @@ class CoachViewModel @Inject constructor(
         }
     }
 
-    fun updateConsent(consented: Boolean, policyVersion: String = "1.0") {
+    fun updateConsent(consented: Boolean, policyVersion: String = PRIVACY_POLICY_VERSION) {
         viewModelScope.launch {
             try {
                 val newConsent = coachRepository.updateConsent(UpdateConsentRequest(consented, policyVersion))
@@ -93,7 +113,7 @@ class CoachViewModel @Inject constructor(
         }
     }
 
-    fun saveProfile(income: BigDecimal, needs: Double, wants: Double, savings: Double) {
+    fun saveProfile(income: BigDecimal, needs: Int, wants: Int, savings: Int) {
         viewModelScope.launch {
             try {
                 coachRepository.updateProfile(UpsertProfileRequest(income, needs, wants, savings))
@@ -141,79 +161,111 @@ class CoachViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Verrouillage, étape 1 : crée l'intention. Le serveur demande alors au fournisseur SCA d'envoyer
-     * un code à l'utilisateur (valable 5 min). Le code n'existe qu'après cet appel.
-     */
-    fun requestLockCode(vaultId: String, amount: BigDecimal, onResult: (LockIntentResponse?, String?) -> Unit) {
+    /** Comptes utilisables avec un coffre : en MAD et actifs. Soldes relus, car ils viennent peut-être de changer. */
+    fun loadVaultAccounts(onResult: (List<AccountDto>, String?) -> Unit) {
         viewModelScope.launch {
             try {
-                onResult(coachRepository.createLockIntent(vaultId, LockIntentRequest(amount)), null)
+                onResult(accountsRepository.getMyAccounts(true).filter { it.currency == "MAD" && it.status == "ACTIVE" }, null)
             } catch (e: Exception) {
-                onResult(null, lockErrorMessage(e))
+                onResult(emptyList(), UserMessages.of(e))
+            }
+        }
+    }
+
+    /** Étape 1 : crée l'intention (valable 5 min), à confirmer avec le code de l'application d'authentification. */
+    fun requestVaultOperation(
+        operation: VaultOperation,
+        vaultId: String,
+        amount: BigDecimal,
+        accountNumber: String,
+        onResult: (LockIntentResponse?, String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val request = LockIntentRequest(amount, accountNumber)
+                onResult(
+                    if (operation == VaultOperation.LOCK) coachRepository.createLockIntent(vaultId, request)
+                    else coachRepository.createUnlockIntent(vaultId, request),
+                    null
+                )
+            } catch (e: Exception) {
+                onResult(null, vaultError(e).message)
             }
         }
     }
 
     /**
-     * Verrouillage, étape 2 : confirme avec le code reçu. idempotencyKey est créée une fois par intention
-     * et réutilisée si l'utilisateur réessaie, pour ne jamais créditer le coffre deux fois.
+     * Étape 2 : confirme avec le code. idempotencyKey est créée une fois par intention et réutilisée si l'utilisateur
+     * réessaie, pour ne jamais déplacer l'argent deux fois.
      */
-    fun confirmLock(
+    fun confirmVaultOperation(
+        operation: VaultOperation,
         vaultId: String,
         intentId: String,
         scaCode: String,
         idempotencyKey: String,
-        onResult: (Boolean, String) -> Unit
+        onResult: (VaultResult) -> Unit
     ) {
         viewModelScope.launch {
             try {
-                val confirmResponse = coachRepository.confirmLock(
-                    vaultId,
-                    idempotencyKey,
-                    LockConfirmRequest(intentId, scaCode.trim())
-                )
+                val request = LockConfirmRequest(intentId, scaCode.trim())
+                val message = if (operation == VaultOperation.LOCK) {
+                    val done = coachRepository.confirmLock(vaultId, idempotencyKey, request)
+                    "${done.transferredAmount} MAD ajoutés au coffre."
+                } else {
+                    val done = coachRepository.confirmUnlock(vaultId, idempotencyKey, request)
+                    "${done.transferredAmount} MAD rendus à votre compte."
+                }
+                accountsRepository.clearCache()   // le solde du compte a changé
                 loadCoachData()
-                onResult(true, "Verrouillage réussi : ${confirmResponse.transferredAmount} MAD bloqués dans le coffre.")
+                onResult(VaultResult(VaultStep.DONE, message))
             } catch (e: Exception) {
-                onResult(false, lockErrorMessage(e))
+                onResult(vaultError(e))
             }
         }
     }
 
-    private fun lockErrorMessage(e: Exception): String {
-        val apiEx = e as? ApiException
-        return when (apiEx?.code) {
-            "SCA_VERIFICATION_FAILED" -> "Code incorrect ou déjà utilisé. Saisissez le code actuel de votre application."
-            "SCA_ATTEMPTS_EXCEEDED" -> "Trop d'essais : recommencez le verrouillage."
-            "SCA_CHALLENGE_EXPIRED" -> "Délai dépassé : recommencez le verrouillage."
-            "SCA_ENROLLMENT_REQUIRED" -> "Activez d'abord la double authentification : Profil › Double authentification."
-            "SCA_LOCKED" -> "Trop de codes erronés : validation bloquée pendant 15 minutes."
-            "SERVICE_UNAVAILABLE" -> "Validation SCA indisponible pour le moment. Réessayez plus tard."
-            else -> UserMessages.of(e)
-        }
+    private fun vaultError(e: Exception): VaultResult = when ((e as? ApiException)?.code) {
+        "SCA_VERIFICATION_FAILED" -> VaultResult(VaultStep.NEW_CODE,
+            "Code incorrect ou déjà utilisé. Saisissez le code actuel de votre application.")
+        "SCA_LOCKED" -> VaultResult(VaultStep.NEW_CODE, "Trop de codes erronés : validation bloquée pendant 15 minutes.")
+        "SCA_ATTEMPTS_EXCEEDED" -> VaultResult(VaultStep.START_AGAIN, "Trop d'essais : recommencez l'opération.")
+        "SCA_CHALLENGE_EXPIRED" -> VaultResult(VaultStep.START_AGAIN, "Délai dépassé : recommencez l'opération.")
+        "SCA_ENROLLMENT_REQUIRED" -> VaultResult(VaultStep.START_AGAIN,
+            "Activez d'abord la double authentification : Profil › Double authentification.")
+        "INSUFFICIENT_FUNDS" -> VaultResult(VaultStep.START_AGAIN, "Solde insuffisant.")
+        "ACCOUNT_NOT_ACTIVE" -> VaultResult(VaultStep.START_AGAIN, "Ce compte n'est pas actif.")
+        "CURRENCY_MISMATCH" -> VaultResult(VaultStep.START_AGAIN, "Un coffre n'accepte qu'un compte en MAD.")
+        "OPERATION_IN_PROGRESS" -> VaultResult(VaultStep.RETRY_SAME,
+            "Opération en cours. Réessayez dans quelques secondes.")
+        "SERVICE_UNAVAILABLE", "BAD_GATEWAY" -> VaultResult(VaultStep.RETRY_SAME,
+            "Service momentanément indisponible. Réessayez : l'argent ne sera pas déplacé deux fois.")
+        null -> VaultResult(VaultStep.RETRY_SAME, UserMessages.of(e))   // connexion coupée : résultat inconnu
+        else -> VaultResult(VaultStep.START_AGAIN, UserMessages.of(e))
     }
 
     fun analyzeBudget(expenses: Map<String, BigDecimal>, goal: String?) {
+        updateSuccess { it.copy(analyzing = true, analysisError = null) }
         viewModelScope.launch {
             try {
                 val plan = coachRepository.analyzeBudget(AiAnalysisRequest(expenses, goal))
-                val currentState = _uiState.value
-                if (currentState is CoachUiState.Success) {
-                    _uiState.update { currentState.copy(aiPlan = plan) }
-                }
+                updateSuccess { it.copy(aiPlan = plan, analyzing = false) }
+                // Le serveur vient d'ajouter ce conseil à l'historique
+                val history = try { coachRepository.getRecommendations(0, 10).content } catch (_: Exception) { null }
+                if (history != null) updateSuccess { it.copy(recommendations = history) }
             } catch (e: Exception) {
-                val apiEx = e as? ApiException
-                if (apiEx?.status == 403 || apiEx?.apiError?.code == "AI_CONSENT_REQUIRED") {
-                    val currentState = _uiState.value
-                    if (currentState is CoachUiState.Success) {
-                        _uiState.update { currentState.copy(aiConsentRequired = true) }
-                    }
-                } else {
-                    val msg = UserMessages.of(e)
-                    _uiState.update { CoachUiState.Error(msg) }
+                val consentMissing = (e as? ApiException)?.code == "AI_CONSENT_REQUIRED"
+                updateSuccess {
+                    it.copy(
+                        analyzing = false,
+                        aiConsentRequired = it.aiConsentRequired || consentMissing,
+                        analysisError = UserMessages.of(e)
+                    )
                 }
             }
         }
     }
+
+    private fun updateSuccess(change: (CoachUiState.Success) -> CoachUiState.Success) =
+        _uiState.update { if (it is CoachUiState.Success) change(it) else it }
 }

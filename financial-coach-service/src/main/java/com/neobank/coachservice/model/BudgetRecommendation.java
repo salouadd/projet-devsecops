@@ -4,6 +4,8 @@ import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "budget_recommendations")
@@ -20,6 +22,7 @@ public class BudgetRecommendation {
     private String summary;
 
     @Column(name = "recommendations_payload", nullable = false, columnDefinition = "jsonb")
+    @JdbcTypeCode(SqlTypes.JSON)   // sans lui, PostgreSQL refuse d'écrire un texte dans une colonne jsonb
     private String recommendationsPayload;
 
     @Column(name = "potential_monthly_savings", nullable = false, precision = 12, scale = 2)

@@ -1,5 +1,7 @@
 package com.neobank.mobile.feature.accounts.data
 
+import com.neobank.mobile.core.security.SessionCache
+import com.neobank.mobile.core.security.SessionManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -7,29 +9,21 @@ import javax.inject.Singleton
 
 @Singleton
 class AccountsRepository @Inject constructor(
-    private val accountsApiService: AccountsApiService
+    private val accountsApiService: AccountsApiService,
+    session: SessionManager
 ) {
     private val mutex = Mutex()
-    private var cachedAccounts: List<AccountDto>? = null
-    private var cachedDashboards = mutableMapOf<String, DashboardDto>()
-    private var _lastSyncTimestamp: Long? = null
-    val lastSyncTimestamp: Long? get() = _lastSyncTimestamp
+    private val accounts = SessionCache<List<AccountDto>>(session)
+    private val dashboards = SessionCache<Map<String, DashboardDto>>(session)
+    private val lastSync = SessionCache<Long>(session)
+    val lastSyncTimestamp: Long? get() = lastSync.get()
 
     suspend fun getMyAccounts(forceRefresh: Boolean = false): List<AccountDto> = mutex.withLock {
-        if (!forceRefresh && cachedAccounts != null) {
-            return cachedAccounts!!
-        }
+        accounts.get()?.takeUnless { forceRefresh }?.let { return it }
         try {
-            val accounts = accountsApiService.getMyAccounts()
-            cachedAccounts = accounts
-            _lastSyncTimestamp = System.currentTimeMillis()
-            accounts
+            accounts.load { accountsApiService.getMyAccounts() }.also { synced() }
         } catch (e: Exception) {
-            if (cachedAccounts != null) {
-                cachedAccounts!!
-            } else {
-                throw e
-            }
+            accounts.get() ?: throw e
         }
     }
 
@@ -38,21 +32,19 @@ class AccountsRepository @Inject constructor(
     }
 
     suspend fun getDashboard(accountId: String, forceRefresh: Boolean = false): DashboardDto = mutex.withLock {
-        if (!forceRefresh && cachedDashboards.containsKey(accountId)) {
-            return cachedDashboards[accountId]!!
-        }
+        dashboards.get()?.get(accountId)?.takeUnless { forceRefresh }?.let { return it }
         try {
-            val dashboard = accountsApiService.getDashboard(accountId)
-            cachedDashboards[accountId] = dashboard
-            _lastSyncTimestamp = System.currentTimeMillis()
-            dashboard
+            dashboards.load {
+                val known = dashboards.get().orEmpty()
+                known + (accountId to accountsApiService.getDashboard(accountId))
+            }.getValue(accountId).also { synced() }
         } catch (e: Exception) {
-            if (cachedDashboards.containsKey(accountId)) {
-                cachedDashboards[accountId]!!
-            } else {
-                throw e
-            }
+            dashboards.get()?.get(accountId) ?: throw e
         }
+    }
+
+    private suspend fun synced() {
+        lastSync.load { System.currentTimeMillis() }
     }
 
     suspend fun getTransactions(
@@ -66,9 +58,10 @@ class AccountsRepository @Inject constructor(
         return accountsApiService.getTransactions(accountId, page, size, type, from, to)
     }
 
+    /** Les soldes viennent de changer : la prochaine lecture repart du serveur. */
     fun clearCache() {
-        cachedAccounts = null
-        cachedDashboards.clear()
-        _lastSyncTimestamp = null
+        accounts.clear()
+        dashboards.clear()
+        lastSync.clear()
     }
 }

@@ -1,5 +1,6 @@
 package com.neobank.mobile.feature.payments
 
+import com.neobank.mobile.core.security.SessionManager
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.neobank.mobile.feature.payments.data.*
 import kotlinx.coroutines.runBlocking
@@ -39,7 +40,7 @@ class PaymentsRepositoryTest {
             .build()
 
         apiService = retrofit.create(PaymentsApiService::class.java)
-        repository = PaymentsRepository(apiService)
+        repository = PaymentsRepository(apiService, SessionManager())
     }
 
     @After

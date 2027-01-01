@@ -99,7 +99,7 @@ class UserIsolationTest {
         UUID intentId = UUID.randomUUID();
         MockHttpServletRequest servletRequest = new MockHttpServletRequest();
 
-        controller.createIntent(jwt, vaultId, new LockIntentRequest(new BigDecimal("100")), servletRequest);
+        controller.createIntent(jwt, vaultId, new LockIntentRequest(new BigDecimal("100"), "FR76"), servletRequest);
         controller.confirmLock(
                 jwt,
                 vaultId,
@@ -108,10 +108,10 @@ class UserIsolationTest {
                 servletRequest
         );
 
-        verify(service).createLockIntent(eq(authenticatedUserId), eq(vaultId), any(), any());
-        verify(service).confirmLock(eq(authenticatedUserId), eq(vaultId), eq("idempotency-key"), any(), any());
-        verify(service, never()).createLockIntent(eq(otherUserId), any(), any(), any());
-        verify(service, never()).confirmLock(eq(otherUserId), any(), any(), any(), any());
+        verify(service).createLockIntent(eq(authenticatedUserId), eq(vaultId), any(), any(), any());
+        verify(service).confirmLock(eq(authenticatedUserId), eq(vaultId), eq("idempotency-key"), any(), any(), any());
+        verify(service, never()).createLockIntent(eq(otherUserId), any(), any(), any(), any());
+        verify(service, never()).confirmLock(eq(otherUserId), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -143,7 +143,9 @@ class UserIsolationTest {
                 intentRepository,
                 ledgerRepository,
                 mock(AuditLogRepository.class),
-                mock(com.neobank.coachservice.sca.ScaProvider.class)
+                mock(com.neobank.coachservice.sca.ScaProvider.class),
+                mock(com.neobank.coachservice.client.CoreBankingVaultClient.class),
+                org.springframework.transaction.support.TransactionOperations.withoutTransaction()
         );
         UUID vaultId = UUID.randomUUID();
         UUID intentId = UUID.randomUUID();
@@ -156,7 +158,8 @@ class UserIsolationTest {
                 vaultId,
                 "idempotency-key",
                 new LockConfirmRequest(intentId, "123456"),
-                "127.0.0.1"
+                "127.0.0.1",
+                "client-jwt"
         )).isInstanceOf(EntityNotFoundException.class)
                 .hasMessage("Intention de verrouillage expirée ou invalide.");
 

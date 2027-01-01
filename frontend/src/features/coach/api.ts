@@ -77,22 +77,30 @@ export async function deleteVault(vaultId: string): Promise<void> {
   await apiClient.delete(`${coachPath}/vaults/${encodeURIComponent(vaultId)}`)
 }
 
-export async function createLockIntent(vaultId: string, amount: number): Promise<LockIntent> {
+/** lock = du compte vers le coffre, unlock = du coffre vers le compte. */
+export type VaultOperation = 'lock' | 'unlock'
+
+export async function createVaultIntent(
+  vaultId: string,
+  operation: VaultOperation,
+  input: { amount: number; accountNumber: string },
+): Promise<LockIntent> {
   const response = await apiClient.post<LockIntent>(
-    `${coachPath}/vaults/${encodeURIComponent(vaultId)}/lock-intent`,
-    { amount },
+    `${coachPath}/vaults/${encodeURIComponent(vaultId)}/${operation}-intent`,
+    input,
   )
   return response.data
 }
 
-export async function confirmVaultLock(
+export async function confirmVaultOperation(
   vaultId: string,
+  operation: VaultOperation,
   intentId: string,
   scaCode: string,
   idempotencyKey: string,
 ): Promise<{ transactionId: string; vaultId: string; transferredAmount: number }> {
   const response = await apiClient.post(
-    `${coachPath}/vaults/${encodeURIComponent(vaultId)}/lock-confirm`,
+    `${coachPath}/vaults/${encodeURIComponent(vaultId)}/${operation}-confirm`,
     { intentId, scaCode },
     { headers: { 'Idempotency-Key': idempotencyKey } },
   )

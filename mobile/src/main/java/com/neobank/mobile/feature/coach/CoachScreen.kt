@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.neobank.mobile.core.ui.FlagSecureEffect
-import java.math.BigDecimal
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -27,16 +26,9 @@ fun CoachScreen(
     val uiState by viewModel.uiState.collectAsState()
 
     var showCreateVaultDialog by remember { mutableStateOf(false) }
-    var showLockVaultDialog by remember { mutableStateOf<VaultDto?>(null) }
-    var lockAmount by remember { mutableStateOf("") }
-    var scaCode by remember { mutableStateOf("") }
+    var moneyDialog by remember { mutableStateOf<Pair<VaultDto, VaultOperation>?>(null) }
     var vaultNameInput by remember { mutableStateOf("") }
-    var vaultTypeInput by remember { mutableStateOf("SAVINGS") }
-    var lockResultMsg by remember { mutableStateOf<String?>(null) }
-    var lockIntent by remember { mutableStateOf<LockIntentResponse?>(null) }
-    var lockIdempotencyKey by remember { mutableStateOf("") }
-    var lockBusy by remember { mutableStateOf(false) }
-    var lockDone by remember { mutableStateOf(false) }
+    var vaultTargetInput by remember { mutableStateOf("") }
 
     Scaffold(
         topBar = {
@@ -73,10 +65,7 @@ fun CoachScreen(
                                 style = MaterialTheme.typography.titleLarge
                             )
                             Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Pour bénéficier des analyses budgétaires intelligentes et des conseils personnalisés du coach, veuillez accepter les conditions d'utilisation des services IA.",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                            AiConsentText()
                             Spacer(modifier = Modifier.height(24.dp))
                             Button(
                                 onClick = { viewModel.updateConsent(true) }
@@ -105,7 +94,7 @@ fun CoachScreen(
                                         val profile = state.profile
                                         if (profile != null) {
                                             Text("Revenu net mensuel : ${profile.netMonthlyIncome} MAD")
-                                            Text("Répartition — Besoins: ${(profile.needsRatio * 100).toInt()}% | Envies: ${(profile.wantsRatio * 100).toInt()}% | Épargne: ${(profile.savingsRatio * 100).toInt()}%")
+                                            Text("Répartition — Besoins: ${profile.needsRatio}% | Envies: ${profile.wantsRatio}% | Épargne: ${profile.savingsRatio}%")
                                         } else {
                                             Text("Aucun profil configuré.")
                                         }
@@ -173,8 +162,14 @@ fun CoachScreen(
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Button(onClick = { showLockVaultDialog = vault }) {
-                                                Text("Verrouiller (SCA)")
+                                            Button(onClick = { moneyDialog = vault to VaultOperation.LOCK }) {
+                                                Text("Ajouter")
+                                            }
+                                            OutlinedButton(
+                                                enabled = vault.currentBalance.signum() > 0,
+                                                onClick = { moneyDialog = vault to VaultOperation.UNLOCK }
+                                            ) {
+                                                Text("Retirer")
                                             }
                                             OutlinedButton(onClick = { viewModel.deleteVault(vault.id) }) {
                                                 Text("Supprimer")
@@ -203,30 +198,11 @@ fun CoachScreen(
 
                             // AI Budget Analysis Section
                             item {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Button(
-                                        onClick = {
-                                            viewModel.analyzeBudget(mapOf("LOGEMENT" to BigDecimal(800), "ALIMENTATION" to BigDecimal(400)), "Epargne maison")
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("Lancer l'analyse IA du budget")
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    if (state.aiPlan != null) {
-                                        Card(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
-                                        ) {
-                                            Column(modifier = Modifier.padding(16.dp)) {
-                                                Text("Résumé Coach IA", style = MaterialTheme.typography.titleSmall)
-                                                Text(state.aiPlan!!.coachSummary)
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                Text("Économies mensuelles potentielles : ${state.aiPlan!!.potentialMonthlySavings} MAD")
-                                            }
-                                        }
-                                    }
-                                }
+                                AiAnalysisSection(
+                                    state = state,
+                                    onAnalyze = viewModel::analyzeBudget,
+                                    onAcceptPolicy = { viewModel.updateConsent(true) }
+                                )
                             }
                         }
                     }
@@ -246,13 +222,22 @@ fun CoachScreen(
                             onValueChange = { vaultNameInput = it },
                             label = { Text("Nom du coffre") }
                         )
+                        OutlinedTextField(
+                            value = vaultTargetInput,
+                            onValueChange = { vaultTargetInput = it },
+                            label = { Text("Objectif en MAD (facultatif)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        )
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    val target = parseAmount(vaultTargetInput)?.takeIf { it.signum() > 0 }
+                    TextButton(enabled = vaultTargetInput.isBlank() || target != null, onClick = {
                         if (vaultNameInput.isNotBlank()) {
-                            viewModel.createVault(vaultNameInput, vaultTypeInput, BigDecimal(1000), 25)
+                            viewModel.createVault(vaultNameInput.trim(), if (target == null) "SAVINGS" else "GOAL", target, null)
                             vaultNameInput = ""
+                            vaultTargetInput = ""
                             showCreateVaultDialog = false
                         }
                     }) {
@@ -267,97 +252,8 @@ fun CoachScreen(
             )
         }
 
-        // Verrouillage en deux étapes (contrat du coach) : 1. montant -> intention ; 2. code de l'application d'authentification
-        if (showLockVaultDialog != null) {
-            val vault = showLockVaultDialog!!
-            val closeDialog = {
-                showLockVaultDialog = null
-                lockIntent = null
-                lockDone = false
-                lockBusy = false
-                lockAmount = ""
-                scaCode = ""
-                lockResultMsg = null
-            }
-            AlertDialog(
-                onDismissRequest = { if (!lockBusy) closeDialog() },
-                title = { Text("Verrouiller le coffre : ${vault.vaultName}") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val intent = lockIntent
-                        when {
-                            lockDone -> Unit
-                            intent == null -> OutlinedTextField(
-                                value = lockAmount,
-                                onValueChange = { lockAmount = it },
-                                label = { Text("Montant à bloquer (MAD)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            )
-                            else -> {
-                                Text(
-                                    "Pour bloquer ${intent.amount.toPlainString()} MAD, saisissez le code à 6 chiffres " +
-                                        "affiché dans votre application d'authentification (dans les 5 minutes).",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                OutlinedTextField(
-                                    value = scaCode,
-                                    onValueChange = { v -> scaCode = v.filter { it.isDigit() }.take(6) },
-                                    label = { Text("Code de l'application (6 chiffres)") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                )
-                            }
-                        }
-                        lockResultMsg?.let { msg ->
-                            Text(
-                                msg,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (lockDone) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    val intent = lockIntent
-                    when {
-                        lockDone -> TextButton(onClick = closeDialog) { Text("Terminé") }
-                        intent == null -> TextButton(
-                            enabled = !lockBusy && lockAmount.toBigDecimalOrNull()?.let { it.signum() > 0 } == true,
-                            onClick = {
-                                lockBusy = true
-                                lockResultMsg = null
-                                viewModel.requestLockCode(vault.id, lockAmount.toBigDecimal()) { created, error ->
-                                    lockBusy = false
-                                    if (created != null) {
-                                        lockIntent = created
-                                        lockIdempotencyKey = java.util.UUID.randomUUID().toString()
-                                    } else {
-                                        lockResultMsg = error
-                                    }
-                                }
-                            }
-                        ) { Text(if (lockBusy) "Préparation…" else "Continuer") }
-                        else -> TextButton(
-                            enabled = !lockBusy && scaCode.length == 6,
-                            onClick = {
-                                lockBusy = true
-                                lockResultMsg = null
-                                viewModel.confirmLock(vault.id, intent.intentId, scaCode, lockIdempotencyKey) { success, msg ->
-                                    lockBusy = false
-                                    lockResultMsg = msg
-                                    if (success) lockDone = true else scaCode = ""
-                                }
-                            }
-                        ) { Text(if (lockBusy) "Vérification…" else "Confirmer") }
-                    }
-                },
-                dismissButton = {
-                    if (!lockDone) {
-                        TextButton(enabled = !lockBusy, onClick = closeDialog) { Text("Annuler") }
-                    }
-                }
-            )
+        moneyDialog?.let { (vault, operation) ->
+            VaultMoneyDialog(vault, operation, viewModel, onClose = { moneyDialog = null })
         }
     }
 }

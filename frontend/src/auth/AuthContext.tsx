@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { configureApiAuth } from '../api/client'
+import { configureApiAuth, revokeToken } from '../api/client'
 import { decodeJwt, isTokenExpired, type JwtClaims } from './jwt'
 import { AuthContext, type AuthContextValue } from './context'
 import { authStorageKey } from './storage'
@@ -92,7 +92,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: session !== null,
       sessionWarning,
       login,
-      logout: () => logout(),
+      logout: () => {
+        // Sans attendre : hors ligne, l'utilisateur doit pouvoir se déconnecter quand même
+        if (session) void revokeToken(session.token).catch(() => undefined)
+        logout()
+      },
     }),
     [login, logout, session, sessionWarning],
   )

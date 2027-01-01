@@ -37,6 +37,8 @@ spec:
             - {name: BANKING_OPERATOR_PASSWORD, valueFrom: {secretKeyRef: {name: neobank-secrets, key: BANKING_OPERATOR_PASSWORD}}}
             - {name: PAYMENT_SERVICE_PASSWORD, valueFrom: {secretKeyRef: {name: neobank-secrets, key: PAYMENT_SERVICE_PASSWORD}}}
             - {name: SEPA_OUTGOING_ACCOUNT_NUMBER, value: "NEOBANK-SEPA-OUT"}
+            - {name: COACH_SERVICE_PASSWORD, valueFrom: {secretKeyRef: {name: neobank-secrets, key: COACH_SERVICE_PASSWORD}}}
+            - {name: VAULTS_ACCOUNT_NUMBER, value: "NEOBANK-VAULTS"}
             - {name: IDENTITY_SERVICE_URL, value: "http://identity-service:8081"}   # vérification du KYC avant ouverture de compte
           resources:
             requests: {cpu: 100m, memory: 384Mi}

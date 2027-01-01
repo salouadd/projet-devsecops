@@ -34,13 +34,16 @@ public class TransferController {
     private final AccountService accountService;
     private final AccessGuard accessGuard;
     private final String sepaOutgoingAccountNumber;
+    private final String vaultsAccountNumber;
 
     public TransferController(TransferService transferService, AccountService accountService, AccessGuard accessGuard,
-                              @Value("${banking.technical-accounts.sepa-outgoing}") String sepaOutgoingAccountNumber) {
+                              @Value("${banking.technical-accounts.sepa-outgoing}") String sepaOutgoingAccountNumber,
+                              @Value("${banking.technical-accounts.vaults}") String vaultsAccountNumber) {
         this.transferService = transferService;
         this.accountService = accountService;
         this.accessGuard = accessGuard;
         this.sepaOutgoingAccountNumber = AccountService.normalizeAccountNumber(sepaOutgoingAccountNumber);
+        this.vaultsAccountNumber = AccountService.normalizeAccountNumber(vaultsAccountNumber);
     }
 
     @PostMapping
@@ -72,13 +75,28 @@ public class TransferController {
     /** Compte source autorisé pour l'appelant, sinon 404 identique à un compte inexistant. */
     private UUID resolveSource(String accountNumber) {
         AccountResponse source = accountService.findByAccountNumber(accountNumber);
-        boolean allowed = accessGuard.isPaymentService()
-                ? source.accountNumber().equals(sepaOutgoingAccountNumber)
-                : accessGuard.canAccessCustomer(source.customerId());
+        boolean allowed;
+        if (accessGuard.isPaymentService()) {
+            allowed = source.accountNumber().equals(sepaOutgoingAccountNumber);
+        } else if (accessGuard.isCoachService()) {
+            allowed = source.accountNumber().equals(vaultsAccountNumber);
+        } else {
+            allowed = accessGuard.canAccessCustomer(source.customerId());
+        }
         if (!allowed) {
             throw new ResourceNotFoundException("Account not found: " + source.accountNumber());
         }
         return source.id();
+    }
+
+    @GetMapping("/by-idempotency-key/{key}")
+    @Operation(summary = "Retrouver un virement par sa clé d'idempotence — réservé au compte de service du Coach",
+            description = "404 si aucun virement n'a été fait avec cette clé, ou s'il ne touche pas le compte des coffres.")
+    public TransferResponse findByIdempotencyKey(@PathVariable String key) {
+        UUID vaultsAccountId = accountService.findByAccountNumber(vaultsAccountNumber).id();
+        return transferService.findByIdempotencyKey(key)
+                .filter(t -> vaultsAccountId.equals(t.sourceAccountId()) || vaultsAccountId.equals(t.destinationAccountId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Transfer not found"));
     }
 
     @GetMapping("/{id}")

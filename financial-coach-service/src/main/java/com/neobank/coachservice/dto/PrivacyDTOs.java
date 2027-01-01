@@ -49,6 +49,8 @@ public class PrivacyDTOs {
     public record LockIntentExportItem(
             UUID id,
             UUID vaultId,
+            String operation,
+            String accountNumber,
             BigDecimal amount,
             String status,
             int failedAttempts,

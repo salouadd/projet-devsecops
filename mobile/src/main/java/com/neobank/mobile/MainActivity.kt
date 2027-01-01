@@ -37,6 +37,9 @@ class MainActivity : FragmentActivity() {
     lateinit var sessionManager: SessionManager
 
     @Inject
+    lateinit var authRepository: AuthRepository
+
+    @Inject
     lateinit var autoLock: AutoLock
 
     @Inject
@@ -134,7 +137,7 @@ class MainActivity : FragmentActivity() {
                         MainScreen(
                             user = loggedInUser,
                             onLogout = {
-                                sessionManager.clearSession()
+                                authRepository.logout()
                                 loggedInUser = null
                                 navController.navigate("login") {
                                     popUpTo(0) { inclusive = true }

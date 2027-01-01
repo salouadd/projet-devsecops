@@ -47,9 +47,17 @@ public class AccessGuard {
 
     /** Compte de service de Payments (HTTP Basic) : n'a droit qu'au remboursement depuis le compte SEPA sortant. */
     public boolean isPaymentService() {
+        return hasAuthority("ROLE_PAYMENT_SERVICE");
+    }
+
+    /** Compte de service du Financial Coach (HTTP Basic) : n'a droit qu'aux mouvements du compte des coffres. */
+    public boolean isCoachService() {
+        return hasAuthority("ROLE_COACH_SERVICE");
+    }
+
+    private static boolean hasAuthority(String authority) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        return auth != null && auth.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_PAYMENT_SERVICE".equals(a.getAuthority()));
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> authority.equals(a.getAuthority()));
     }
 
     /** Claim "userId" du JWT de l'appelant (seul identifiant d'utilisateur commun, CONTRAT.md §2), si présent. */

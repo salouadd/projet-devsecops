@@ -114,8 +114,9 @@ fun TransferAssistantScreen(
                                         activity = activity,
                                         title = "Confirmer le virement",
                                         subtitle = "Authentification requise pour valider le virement de ${formatCurrency(state.amount, state.sourceAccount.currency)}",
-                                        onSuccess = {
-                                            viewModel.executeTransfer(state)
+                                        toUnlock = viewModel.beginSignature(),
+                                        onSuccess = { signature ->
+                                            viewModel.executeTransfer(state, signature)
                                         },
                                         onError = { err ->
                                             confirmError = "Virement non envoyé : $err. " +

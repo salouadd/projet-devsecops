@@ -25,6 +25,11 @@ public class Transfer {
     // Virement Core Banking qui a déplacé l'argent ; null = débit pas encore confirmé (Core Banking indisponible)
     private UUID coreBankingTransferId;
 
+    // Téléphone qui a signé l'ordre ; null = non signé (site web)
+    private UUID signedDeviceId;
+    // Plafond des virements non signés contrôlé ; false = Core Banking n'a jamais été appelé pour cet ordre
+    private boolean limitChecked;
+
     protected Transfer() {}
 
     // Used by internal transfers (DBP-22): type defaults to INTERNAL.
@@ -48,6 +53,14 @@ public class Transfer {
         this.reference = reference;
         this.type = type;
     }
+
+    void signedBy(UUID deviceId) { this.signedDeviceId = deviceId; }
+
+    void markLimitChecked() { this.limitChecked = true; }
+
+    boolean isLimitChecked() { return limitChecked; }
+
+    public UUID getSignedDeviceId() { return signedDeviceId; }
 
     /** Core Banking a confirmé le mouvement d'argent. */
     public void markDebited(UUID coreTransferId) {

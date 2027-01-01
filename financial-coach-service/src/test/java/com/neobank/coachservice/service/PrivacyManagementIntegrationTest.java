@@ -30,6 +30,12 @@ class PrivacyManagementIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private com.neobank.coachservice.repository.BudgetRecommendationRepository recommendations;
+
+    @Autowired
+    private com.neobank.coachservice.repository.VaultLockIntentRepository intents;
+
     @MockitoBean
     private ScaProvider scaProvider;
 
@@ -140,6 +146,40 @@ class PrivacyManagementIntegrationTest {
                 "select count(*) from audit_logs where user_id = ? and action = 'DATA_ERASURE_COMPLETED' and ip_address is null",
                 Integer.class,
                 anonymousUserId)).isEqualTo(1);
+    }
+
+    /** Aller-retour réel : la colonne est en jsonb, un texte mal typé y serait refusé par PostgreSQL. */
+    @Test
+    void recommendationHistoryIsWrittenAndReadBackAsJson() {
+        var saved = recommendations.saveAndFlush(new com.neobank.coachservice.model.BudgetRecommendation(
+                userId, "Résumé", "[{\"category\":\"LOISIRS\"}]", new BigDecimal("5.00"), Instant.now().plusSeconds(60)));
+        recommendationId = saved.getId();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "select recommendations_payload -> 0 ->> 'category' from budget_recommendations where id = ?",
+                String.class, saved.getId())).isEqualTo("LOISIRS");
+        assertThat(privacyManagementService.exportUserData(userId).recommendationsHistory().getFirst().detailsPayload())
+                .contains("LOISIRS");
+    }
+
+    @Test
+    void erasureIsBlockedWhileAVaultTransferHasAnUnknownResult() {
+        insertUserRecords(BigDecimal.ZERO, false);
+        intents.saveAndFlush(processing());
+        try {
+            assertThatThrownBy(() -> privacyManagementService.deleteUserData(userId))
+                    .isInstanceOf(DataErasureBlockedException.class);
+        } finally {
+            jdbcTemplate.update("delete from vault_lock_intents where user_id = ?", userId);
+        }
+    }
+
+    private com.neobank.coachservice.model.VaultLockIntent processing() {
+        var intent = new com.neobank.coachservice.model.VaultLockIntent(
+                com.neobank.coachservice.model.VaultLockIntent.Operation.LOCK, userId, vaultId, BigDecimal.TEN,
+                "FR7630006000011234567890189", "c", Instant.now().plusSeconds(60));
+        intent.markProcessing("key", java.time.Duration.ofSeconds(10));
+        return intent;
     }
 
     @Test

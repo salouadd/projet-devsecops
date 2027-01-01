@@ -1,18 +1,26 @@
 package com.neobank.mobile.feature.auth
 
 import com.neobank.mobile.core.security.SessionManager
+import com.neobank.mobile.core.security.TransferSigner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class AuthRepository @Inject constructor(
     private val authApiService: AuthApiService,
-    private val sessionManager: SessionManager
+    private val sessionManager: SessionManager,
+    private val transferSigner: TransferSigner
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     suspend fun login(email: String, password: String): UserDto {
         val response = authApiService.login(LoginRequest(email, password))
         sessionManager.saveToken(response.accessToken, response.expiresIn)
-        return authApiService.getMe()
+        return authApiService.getMe().also { transferSigner.onLogin(it.id) }
     }
 
     suspend fun register(
@@ -41,7 +49,10 @@ class AuthRepository @Inject constructor(
         return authApiService.getMe()
     }
 
+    /** Ferme la session tout de suite, puis révoque le jeton côté serveur sans faire attendre (même hors ligne). */
     fun logout() {
-        sessionManager.clearSession()
+        val token = sessionManager.takeTokenAndClear()
+        transferSigner.onLogout()
+        if (token != null) scope.launch { runCatching { authApiService.logout("Bearer $token") } }
     }
 }

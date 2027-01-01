@@ -1,6 +1,7 @@
 package com.digitalbank.payments.web;
 
 import com.digitalbank.payments.corebanking.CoreBankingException.CoreBankingResponse;
+import com.digitalbank.payments.device.DeviceException;
 import com.digitalbank.payments.security.KycRequiredException;
 import org.springframework.http.HttpStatus;
 import org.springframework.core.Ordered;
@@ -20,6 +21,11 @@ public class PaymentsErrorHandler {
     @ExceptionHandler(CoreBankingResponse.class)
     public ResponseEntity<ApiError> coreBanking(CoreBankingResponse exception) {
         return ApiError.response(exception.getStatusCode(), exception.code(), exception.getReason());
+    }
+
+    @ExceptionHandler(DeviceException.class)
+    public ResponseEntity<ApiError> device(DeviceException exception) {
+        return ApiError.response(HttpStatus.FORBIDDEN, exception.code().name(), exception.getMessage());
     }
 
     @ExceptionHandler(KycRequiredException.class)

@@ -14,6 +14,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Function;
 
 @Service
@@ -47,6 +48,7 @@ public class JwtService {
                 .keyId(keyProvider.activeKeyId())
                 .and()
                 .claims(claims)
+                .id(UUID.randomUUID().toString())   // jti : désigne ce jeton précis, pour pouvoir le révoquer
                 .subject(user.getEmail())
                 .issuer(issuer)
                 .issuedAt(new Date(System.currentTimeMillis()))

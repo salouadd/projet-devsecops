@@ -54,6 +54,7 @@ banking:
     base-url: ${IDENTITY_SERVICE_URL:http://localhost:8081}
   technical-accounts:
     sepa-outgoing: ${SEPA_OUTGOING_ACCOUNT_NUMBER:NEOBANK-SEPA-OUT}
+    vaults: ${VAULTS_ACCOUNT_NUMBER:NEOBANK-VAULTS}
 
 # Étape 9 : traceId (X-Trace-Id) dans chaque ligne de log (CONTRAT.md §9)
 logging:
