@@ -8,7 +8,7 @@ COPY src src
 RUN --mount=type=cache,target=/root/.m2 mvn -Daether.connector.http.retryHandler.count=10 -Daether.transport.http.retryHandler.count=10 -Daether.connector.basic.threads=2 -q package -DskipTests
 
 # ---- Stage 2: small runtime image ----
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre-noble
 # Apply OS security patches; curl is used by the HEALTHCHECK
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
